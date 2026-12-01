@@ -11,6 +11,11 @@ from api.db import db_client
 from api.db.models import EmbedTokenModel, UserModel
 from api.enums import PostHogEvent
 from api.services.auth.depends import get_user
+from api.services.embed_server_sessions import (
+    DEFAULT_TTL_SECONDS,
+    EmbedSessionError,
+    create_server_bound_session,
+)
 from api.services.posthog_client import capture_event
 
 router = APIRouter(prefix="/workflow")
@@ -214,3 +219,51 @@ async def deactivate_embed_token(
         return {"message": "Embed token deactivated successfully"}
     else:
         raise HTTPException(status_code=500, detail="Failed to deactivate embed token")
+
+
+class ServerEmbedSessionRequest(BaseModel):
+    initial_context: Optional[dict] = None
+    ttl_seconds: int = DEFAULT_TTL_SECONDS
+    client_ip: Optional[str] = None
+    user_agent: Optional[str] = None
+    origin: Optional[str] = None
+
+
+class ServerEmbedSessionResponse(BaseModel):
+    session_token: str
+    workflow_run_id: int
+    workflow_id: int
+    expires_at: datetime
+
+
+@router.post("/{workflow_id}/embed-sessions")
+async def create_server_embed_session(
+    workflow_id: int,
+    body: ServerEmbedSessionRequest,
+    user: UserModel = Depends(get_user),
+) -> ServerEmbedSessionResponse:
+    """Start an embed session from the website's own server.
+
+    Called with an API key of the workflow's organization. The
+    ``initial_context`` given here is trusted; the browser only receives the
+    returned ``session_token`` and passes it to ``DograhWidget.start``. See
+    ``api/services/embed_server_sessions.py``.
+    """
+    try:
+        session = await create_server_bound_session(
+            workflow_id=workflow_id,
+            organization_id=user.selected_organization_id,
+            initial_context=body.initial_context,
+            ttl_seconds=body.ttl_seconds,
+            client_ip=body.client_ip,
+            user_agent=body.user_agent,
+            origin=body.origin,
+        )
+    except EmbedSessionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    return ServerEmbedSessionResponse(
+        session_token=session.session_token,
+        workflow_run_id=session.workflow_run_id,
+        workflow_id=session.workflow_id,
+        expires_at=session.expires_at,
+    )
