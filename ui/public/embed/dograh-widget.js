@@ -612,7 +612,12 @@
   /**
    * Start voice call
    */
-  async function startCall() {
+  async function startCall(options) {
+    // A server-bound session: the host page's own server created the session
+    // (POST /api/v1/workflow/{id}/embed-sessions) with the trusted context, so
+    // the widget skips /init and goes straight to TURN + signaling. A DOM event
+    // passed by a click handler is ignored.
+    const preIssued = options && typeof options.sessionToken === 'string' ? options : null;
     state.gracefulDisconnect = false;
     updateStatus('connecting', 'Connecting...', 'Please wait while we establish the connection');
 
@@ -622,7 +627,11 @@
 
     try {
       // Initialize session if using embed token
-      if (state.config.token) {
+      if (preIssued) {
+        state.sessionToken = preIssued.sessionToken;
+        state.workflowRunId = preIssued.workflowRunId || null;
+        await fetchTurnCredentials();
+      } else if (state.config.token) {
         await initializeEmbedSession();
       } else {
         // Direct mode with workflow and run IDs

@@ -6,7 +6,9 @@ import { getServerBackendUrl } from '@/lib/apiClient';
 const OSS_TOKEN_COOKIE = 'dograh_auth_token';
 
 // Paths that don't require authentication in OSS mode
-const PUBLIC_PATHS = ['/auth/login', '/auth/signup'];
+// /embed/ serves the website widget script (public/embed/dograh-widget.js) to
+// other sites' visitors, who never have a session here.
+const PUBLIC_PATHS = ['/auth/login', '/auth/signup', '/embed/'];
 
 let cachedAuthProvider: string | null = null;
 
