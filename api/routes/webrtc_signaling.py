@@ -19,7 +19,7 @@ import ipaddress
 import os
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Dict, List, Optional, Set
+from typing import Any, Coroutine, Dict, List, Optional, Set
 
 from aiortc import RTCIceServer
 from aiortc.sdp import candidate_from_sdp
@@ -32,7 +32,7 @@ from starlette.websockets import WebSocketState
 from api.constants import ENVIRONMENT, FORCE_TURN_RELAY
 from api.db import db_client
 from api.db.models import UserModel
-from api.enums import Environment
+from api.enums import Environment, WorkflowRunState
 from api.routes.turn_credentials import (
     TURN_HOST,
     TURN_PORT,
@@ -253,6 +253,124 @@ class SignalingManager:
         self._peer_connections: Dict[str, SmallWebRTCConnection] = {}
         self._connection_peer_ids: Dict[str, Set[str]] = {}
         self._peer_connection_owners: Dict[str, str] = {}
+        # Strong references to running pipeline supervisors, so they are not
+        # garbage-collected mid-call and their outcome is always observed.
+        self._pipeline_tasks: Set[asyncio.Task] = set()
+
+    def _start_pipeline_task(
+        self,
+        pipeline: Coroutine[Any, Any, None],
+        *,
+        ws: WebSocket,
+        pc: SmallWebRTCConnection,
+        pc_id: str,
+        connection_key: str,
+        workflow_run_id: int,
+        organization_id: int,
+    ) -> asyncio.Task:
+        task = asyncio.create_task(
+            self._supervise_pipeline(
+                pipeline,
+                ws=ws,
+                pc=pc,
+                pc_id=pc_id,
+                connection_key=connection_key,
+                workflow_run_id=workflow_run_id,
+                organization_id=organization_id,
+            )
+        )
+        self._pipeline_tasks.add(task)
+        task.add_done_callback(self._pipeline_tasks.discard)
+        return task
+
+    async def _supervise_pipeline(
+        self,
+        pipeline: Coroutine[Any, Any, None],
+        *,
+        ws: WebSocket,
+        pc: SmallWebRTCConnection,
+        pc_id: str,
+        connection_key: str,
+        workflow_run_id: int,
+        organization_id: int,
+    ) -> None:
+        try:
+            await pipeline
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.opt(exception=e).error(
+                f"Pipeline failed for workflow run {workflow_run_id} (pc_id {pc_id})"
+            )
+            await self._handle_pipeline_failure(
+                ws=ws,
+                pc=pc,
+                pc_id=pc_id,
+                connection_key=connection_key,
+                workflow_run_id=workflow_run_id,
+                organization_id=organization_id,
+                error=e,
+            )
+
+    async def _handle_pipeline_failure(
+        self,
+        *,
+        ws: WebSocket,
+        pc: SmallWebRTCConnection,
+        pc_id: str,
+        connection_key: str,
+        workflow_run_id: int,
+        organization_id: int,
+        error: Exception,
+    ) -> None:
+        """Tell the client, close the peer connection and close out the run.
+
+        The peer connection is forgotten first so its "closed" handler does not
+        report a normal "call-ended" over the top of the error.
+        """
+        owner_connection_id = self._forget_peer_connection(pc_id)
+
+        if owner_connection_id == connection_key:
+            # The client sees a generic message; the cause is in the server log.
+            await self._send_json_if_connected(
+                ws,
+                {
+                    "type": "error",
+                    "payload": {
+                        "error_type": "pipeline_failed",
+                        "message": "The call could not continue because of a server error",
+                    },
+                },
+            )
+
+        try:
+            await pc.disconnect()
+        except Exception as e:
+            logger.debug(f"Failed to disconnect peer connection {pc_id}: {e}")
+
+        if owner_connection_id == connection_key:
+            await self._close_websocket_if_connected(
+                ws, code=1011, reason="pipeline failed"
+            )
+
+        try:
+            workflow_run = await db_client.get_workflow_run(
+                workflow_run_id, organization_id=organization_id
+            )
+            if workflow_run and not workflow_run.is_completed:
+                await db_client.update_workflow_run(
+                    run_id=workflow_run_id,
+                    is_completed=True,
+                    state=WorkflowRunState.COMPLETED.value,
+                    gathered_context={
+                        "error": f"pipeline_failed: {type(error).__name__}"
+                    },
+                )
+        except Exception as e:
+            logger.error(
+                f"Failed to close out workflow run {workflow_run_id} "
+                f"after pipeline failure: {e}"
+            )
 
     def _track_peer_connection(
         self, connection_id: str, pc_id: str, pc: SmallWebRTCConnection
@@ -575,8 +693,10 @@ class SignalingManager:
                             reason="peer_connection_closed",
                         )
 
-                # Start pipeline in background
-                asyncio.create_task(
+                # Start pipeline in background. The supervisor observes how it
+                # ends: a pipeline that raises must not leave the browser in a
+                # silent "connected" state or the run marked as running.
+                self._start_pipeline_task(
                     run_pipeline_smallwebrtc(
                         pc,
                         workflow_id,
@@ -585,7 +705,13 @@ class SignalingManager:
                         call_context_vars,
                         user_provider_id=str(user.provider_id),
                         organization_id=organization_id,
-                    )
+                    ),
+                    ws=ws,
+                    pc=pc,
+                    pc_id=pc_id,
+                    connection_key=connection_key,
+                    workflow_run_id=workflow_run_id,
+                    organization_id=organization_id,
                 )
                 pipeline_started = True
 

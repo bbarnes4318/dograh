@@ -952,7 +952,14 @@
 
       case 'error':
         console.error('Server error:', message.payload);
-        updateStatus('failed', 'Server error', message.payload.message || 'An error occurred');
+        // Tear the call down, so a late ICE "connected" event cannot put the
+        // widget back into a silent "connected" state after the server failed.
+        stopCall({
+          graceful: true,
+          status: 'failed',
+          text: 'Server error',
+          subtext: (message.payload && message.payload.message) || 'An error occurred'
+        });
         break;
 
       case 'call-ended':
