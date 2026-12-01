@@ -27,6 +27,7 @@ from api.routes.turn_credentials import (
     TurnCredentialsResponse,
     generate_turn_credentials,
 )
+from api.services.embed_server_sessions import requires_server_sessions
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 
 router = APIRouter(prefix="/public/embed")
@@ -292,6 +293,14 @@ async def initialize_embed_session(
     # Check usage limit
     if embed_token.usage_limit and embed_token.usage_count >= embed_token.usage_limit:
         raise HTTPException(status_code=403, detail="Embed token usage limit exceeded")
+
+    # A server-bound agent is started only by its website's server, which
+    # supplies the trusted initial context (api/services/embed_server_sessions.py).
+    if requires_server_sessions(embed_token):
+        raise HTTPException(
+            status_code=403,
+            detail="This agent is started by its website's server, not by /init",
+        )
 
     # Validate domain
     if not validate_origin(origin, embed_token.allowed_domains or []):

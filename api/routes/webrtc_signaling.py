@@ -780,6 +780,14 @@ async def public_signaling_websocket(
         await websocket.close(code=1008, reason="workflow_run_workflow_mismatch")
         return
 
+    # Server-bound sessions are single use: a started or finished run is never
+    # restarted from a replayed session token (each start is a new, paid call).
+    from api.services.embed_server_sessions import session_already_used
+
+    if session_already_used(embed_token, workflow_run):
+        await websocket.close(code=1008, reason="session_already_used")
+        return
+
     # Enforce the embed token's allowed-domain policy on the public signaling
     # path, mirroring the HTTP embed endpoints (issue #330). Without this a
     # leaked or replayed session token could attach from an arbitrary origin.

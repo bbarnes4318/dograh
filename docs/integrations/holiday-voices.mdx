@@ -74,6 +74,40 @@ and issues a new one.
 - Workflows are matched by their reporting node's agent, so a renamed workflow is still found. **An existing workflow is never overwritten.** With `refresh_workflows: true` the newest starter is saved as a **draft**; the store's published version keeps running until someone publishes the draft.
 - An organization that carries the insurance agent tools is refused (409).
 
+## Website demo: Claire (browser voice)
+
+Claire is the store's concierge adapted for the public demo store
+(`demo.holidayvoices.help`). A visitor clicks **Speak with Claire** and talks
+through their microphone; Claire works in that visitor's private sandbox store.
+
+It runs in a **dedicated demo organization** — never the live store's
+workspace (the tools are matched by name, so installing there would repoint
+the live agents) and never the insurance workspace. One command installs it:
+
+```bash
+docker exec -e HV_ENGINE_KEY=hvk_... <dograh-api> \
+  python -m api.services.integrations.holiday_voices.cli \
+  --provider-id hoppwhistle-holiday-voices-demo \
+  --base-url https://agents.example.com --claire-demo --expected-org-id <id>
+```
+
+| Step | What happens |
+| ---- | ------------ |
+| Tools | The same 20 HTTP tools, `transfer_to_team` and `end_call`, with the demo gateway's engine key. `transfer_to_team`, `request_human_transfer` and `lookup_customer` are assigned to no node. |
+| Workflow | **Holiday Voices - Claire (Browser Demo)**, from `claire_package/Claire_Browser_Demo_Source.json` (10 nodes, 38 edges), bound to the installed tool UUIDs with `Claire_Demo_Tool_Bindings.json`. Calls are capped at 300 seconds. A re-run saves a draft; the published version is never overwritten. |
+| Embed token | Headless, allowed only on `demo.holidayvoices.help`, usage limit 5000, 90-day expiry, and `serverSessionsOnly`. |
+| API key | `Holiday Voices browser demo (Hoppwhistle)`, printed once, used by Hoppwhistle's server to start sessions. |
+
+The browser never supplies the session. Hoppwhistle's server checks the
+visitor's guest session and limits, opens a voice session in that visitor's
+sandbox, and starts the Dograh session with
+`POST /api/v1/workflow/{workflow_id}/embed-sessions`, passing
+`hv_session_id`, `hv_session_token` and `hv_demo_context` in
+`initial_context`. The page gets only the session token and calls
+`DograhWidget.start({ sessionToken })`. Because of `serverSessionsOnly`, a
+token like this refuses the anonymous `/public/embed/init`, and each session
+token connects once.
+
 ## Post-call report
 
 Each workflow has a **Holiday Voices** node. After a call whose initial

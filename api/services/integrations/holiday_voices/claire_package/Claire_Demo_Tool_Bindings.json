@@ -1,0 +1,57 @@
+{
+  "greeting": [
+    "get_products",
+    "get_product_details",
+    "end_call"
+  ],
+  "shop": [
+    "get_products",
+    "get_product_details",
+    "check_inventory",
+    "create_order_draft",
+    "add_order_item",
+    "update_order_item",
+    "remove_order_item",
+    "get_order_summary",
+    "calculate_shipping",
+    "calculate_taxes",
+    "apply_valid_promotion",
+    "end_call"
+  ],
+  "status": [
+    "lookup_order",
+    "get_tracking",
+    "create_support_request",
+    "end_call"
+  ],
+  "care": [
+    "get_product_details",
+    "lookup_order",
+    "create_support_request",
+    "end_call"
+  ],
+  "checkout": [
+    "get_order_summary",
+    "calculate_shipping",
+    "calculate_taxes",
+    "create_customer",
+    "create_secure_checkout",
+    "send_checkout_link",
+    "end_call"
+  ],
+  "wholesale": [
+    "get_products",
+    "get_product_details",
+    "create_customer",
+    "create_support_request",
+    "end_call"
+  ],
+  "human": [
+    "schedule_callback",
+    "create_support_request",
+    "end_call"
+  ],
+  "end": [
+    "end_call"
+  ]
+}

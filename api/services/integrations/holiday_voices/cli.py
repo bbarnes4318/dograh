@@ -5,6 +5,13 @@
         --base-url https://agents.example.com [--engine-key hvk_...] [--refresh-workflows]
         [--outbound-api-key | --rotate-outbound-api-key]
 
+    # The public website demo (Claire): tools + bound workflow + embed token +
+    # the server API key, in a DEDICATED demo organization.
+    python -m api.services.integrations.holiday_voices.cli \\
+        --provider-id hoppwhistle-holiday-voices-demo \\
+        --base-url https://agents.example.com --claire-demo \\
+        [--expected-org-id N] [--allowed-domain demo.holidayvoices.help]
+
 Run inside the voice app's API container by Hoppwhistle's
 ``scripts/holiday-voices-setup.sh``. The organization is the one selected by
 the user whose ``provider_id`` the setup script created for the store (the
@@ -50,6 +57,8 @@ async def _main(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if getattr(args, "claire_demo", False):
+        return await _claire_demo(args, user)
     try:
         request = HolidayVoicesInstallRequest(
             base_url=args.base_url,
@@ -80,6 +89,36 @@ async def _main(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _claire_demo(args: argparse.Namespace, user) -> int:
+    from .claire_demo import (
+        ClaireDemoInstallRequest,
+        install_claire_browser_demo,
+        result_as_dict,
+    )
+    from .installer import InstallError
+
+    try:
+        request = ClaireDemoInstallRequest(
+            base_url=args.base_url,
+            engine_key=args.engine_key or os.environ.get("HV_ENGINE_KEY") or None,
+            expected_organization_id=args.expected_org_id,
+            allowed_domains=args.allowed_domain or ["demo.holidayvoices.help"],
+            max_call_duration_seconds=args.max_call_duration,
+            cost_per_minute_cents=args.cost_per_minute_cents,
+            rotate_server_api_key=args.rotate_server_api_key,
+        )
+        result = await install_claire_browser_demo(
+            request,
+            organization_id=int(user.selected_organization_id),
+            user_id=int(user.id),
+        )
+    except (InstallError, ValueError) as exc:
+        print(json.dumps({"error": getattr(exc, "message", str(exc))}), file=sys.stderr)
+        return 1
+    print(json.dumps(result_as_dict(result), indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--provider-id", required=True)
@@ -94,6 +133,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Also ensure this organization's API key for Hoppwhistle's outbound calls.",
     )
     parser.add_argument("--rotate-outbound-api-key", action="store_true")
+    parser.add_argument(
+        "--claire-demo",
+        action="store_true",
+        help="Install the Claire browser demo (dedicated demo organization only).",
+    )
+    parser.add_argument("--expected-org-id", type=int)
+    parser.add_argument("--allowed-domain", action="append")
+    parser.add_argument("--max-call-duration", type=int, default=300)
+    parser.add_argument("--rotate-server-api-key", action="store_true")
     return asyncio.run(_main(parser.parse_args(argv)))
 
 
