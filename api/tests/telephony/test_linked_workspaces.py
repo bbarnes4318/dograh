@@ -220,6 +220,12 @@ async def test_group_may_not_target_unlinked_workspace(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _one_call_rule_on(monkeypatch):
+    # The rule is off by default; these tests exercise it switched on.
+    monkeypatch.setenv("INBOUND_ONE_CALL_PER_CALLER", "true")
+
+
 def _fake_caller_db(monkeypatch, answered_in=(), live_in=(), number_of=()):
     monkeypatch.setattr(
         repeat_callers,
