@@ -141,6 +141,7 @@ services:
       - app-network
 
   api:
+    restart: unless-stopped
     image: ${REGISTRY:-dograhai}/dograh-api:latest
     environment:
       # Core application config
@@ -274,6 +275,7 @@ services:
       - app-network
 
   ui:
+    restart: unless-stopped
     image: ${REGISTRY:-dograhai}/dograh-ui:latest
     environment:
       # Bind the Next.js standalone server to all interfaces
