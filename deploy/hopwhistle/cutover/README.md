@@ -25,6 +25,51 @@ What changed in Task 0A (voice-improvement program):
   `alembic_version` or starts the old image on its own. It holds and offers
   explicit recovery choices.
 
+## Production white-label UI: never build it from main
+
+The backend uses `main` and `/opt/dograh-src`. The UI uses only the
+`hopwhistle/customizations` branch, in `/opt/dograh-ui-src`. The approved
+baseline is commit `5404533de6beeaad493a4aa2b7acaa334905cff1`, which restores
+NetEnroll and agency branding, Voice Studio, Live Results, Fish Audio and
+customized routing. Never use `UI_BRANCH=main`, retag the mutable
+`dograh-ui:voicestudio` alias, or pull an upstream UI image in production.
+
+One-time adoption after the recovered UI is healthy:
+
+```bash
+sudo bash update_ui.sh --pin-running
+```
+
+This verifies the running image against the recovered build tag, checks its
+compiled routes and brand assets, and changes only the UI image in the existing
+Compose override. It does not recreate any container. The pin is a distinct
+local image tag, so an older deployment script overwriting the legacy alias
+cannot replace the pinned UI. All future UI releases use new version-specific
+tags and preserve the previous tag. Do not prune those images.
+
+For subsequent UI updates:
+
+```bash
+sudo bash update_ui.sh
+# Or supply the full SHA of a commit on the approved branch.
+```
+
+The deployer rejects an unapproved SHA or a commit predating the baseline,
+checks source features and compiled artifacts, serializes switches with the
+API cutover lock, and recreates only the UI. Health or startup failure triggers
+a rollback to the previous pin. If a deployment is interrupted by a killed
+shell or power failure, inspect the configured and running UI image IDs and
+the retained release tags before restarting anything; never roll back the API
+or database to repair branding. A healthy container does not substitute for
+checking the authenticated interface, workflow editing, and API compatibility.
+
+Run the Docker-free pinning regression tests from the repository root:
+
+```bash
+python3 api/tests/test_cutover_ui_pin.py
+bash -n deploy/hopwhistle/cutover/update_ui.sh
+```
+
 ## Files
 
 | File | What it does |
