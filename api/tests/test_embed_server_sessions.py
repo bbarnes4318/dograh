@@ -243,3 +243,19 @@ async def test_quantum_refuses_wrong_origin():
             require_quantum_internal=True, origin="https://wrong.example",
         )
     db.create_workflow_run.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_quantum_signaling_rejects_origin_mismatch():
+    from api.routes.webrtc_signaling import public_signaling_websocket
+    ws = SimpleNamespace(headers={"origin": "https://demo.holidayvoices.help"}, close=AsyncMock())
+    db = patch("api.routes.webrtc_signaling.db_client").start()
+    mgr = patch("api.routes.webrtc_signaling.signaling_manager").start()
+    db.get_embed_session_by_token = AsyncMock(return_value=SimpleNamespace(
+        expires_at=datetime.now(UTC)+timedelta(seconds=90), embed_token_id=5,
+        workflow_run_id=99, origin="https://different.example"))
+    db.get_embed_token_by_id = AsyncMock(return_value=_token(settings={"serverSessionsOnly": True, "quantumInternal": True}))
+    db.get_workflow_run = AsyncMock(return_value=SimpleNamespace(workflow_id=3, state="initialized", is_completed=False, initial_context={"quantum_internal_session": True}))
+    await public_signaling_websocket(ws, "emb_session_x")
+    assert ws.close.await_args.kwargs["reason"] == "Internal session unavailable"
+    mgr.handle_websocket.assert_not_called()

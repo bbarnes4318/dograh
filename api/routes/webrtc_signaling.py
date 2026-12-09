@@ -908,7 +908,7 @@ async def public_signaling_websocket(
 
     # Server-bound sessions are single use: a started or finished run is never
     # restarted from a replayed session token (each start is a new, paid call).
-    from api.services.embed_server_sessions import session_already_used
+    from api.services.embed_server_sessions import QUANTUM_INTERNAL_MARKER, requires_server_sessions, session_already_used
 
     if session_already_used(embed_token, workflow_run):
         await websocket.close(code=1008, reason="session_already_used")
@@ -928,6 +928,18 @@ async def public_signaling_websocket(
         await websocket.close(code=1008, reason="Domain not allowed")
         return
 
+    internal = (getattr(workflow_run, "initial_context", None) or {}).get(QUANTUM_INTERNAL_MARKER) is True
+    if internal and (
+        not getattr(embed_token, "is_active", False)
+        or not requires_server_sessions(embed_token)
+        or (embed_token.settings or {}).get("quantumInternal") is not True
+        or not embed_session.expires_at
+        or not getattr(embed_session, "origin", None)
+        or websocket.headers.get("origin") != embed_session.origin
+    ):
+        await websocket.close(code=1008, reason="Internal session unavailable")
+        return
+
     # Create a minimal user object for compatibility with signaling manager
     # Use the embed token creator as the user
     user = await db_client.get_user_by_id(embed_token.created_by)
@@ -936,6 +948,20 @@ async def public_signaling_websocket(
         return
 
     # Handle the WebSocket connection using the existing signaling manager
+    if internal:
+        remaining = (embed_session.expires_at - datetime.now(UTC)).total_seconds()
+        if remaining <= 0:
+            await websocket.close(code=1008, reason="Session expired")
+            return
+        try:
+            await asyncio.wait_for(signaling_manager.handle_websocket(
+                websocket, embed_token.workflow_id, embed_session.workflow_run_id,
+                user, embed_token.organization_id, enforce_call_concurrency=True,
+                call_concurrency_source="public_embed",
+            ), timeout=remaining)
+        except asyncio.TimeoutError:
+            await signaling_manager._close_websocket_if_connected(websocket, code=1000, reason="Session expired")
+        return
     await signaling_manager.handle_websocket(
         websocket,
         embed_token.workflow_id,
