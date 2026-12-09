@@ -1,0 +1,19 @@
+# Quantum OS internal operational voice — Phase 12E continuation
+
+Dograh remains the existing Pipecat / SmallWebRTC voice and conversational engine. NetEnroll is the only authority for customer, tenant, licensing, entitlements, plans, human approval, and execution receipts. Existing customer-facing workflows are not meant to change.
+
+## Configuration
+
+Import `examples/workflows/quantum_os_internal_review.json` into the dedicated development organization. Configure the existing STT, text LLM and TTS providers (HopSTT, private LLM and HopVoice where available), and set its active embed token `serverSessionsOnly:true` and `quantumInternal:true` with explicit HTTPS origin allowlist. Do not configure external-action tools or integrations. Environment: `QUANTUM_INTERNAL_WORKFLOW_ID`, `QUANTUM_INTERNAL_ORGANIZATION_ID`, `QUANTUM_INTERNAL_BROWSER_ORIGIN`, `QUANTUM_NETENROLL_GATEWAY_URL`, `QUANTUM_DOGRAH_GATEWAY_SECRET` (same >=32-character secret on NetEnroll). NetEnroll has corresponding organization/workflow/origin settings. Import/provisioning is not verified. Do not enable production.
+
+## Authority and tools
+
+The dedicated workflow requires internal server-bound session creation. Ordinary embed and authenticated signaling refuse configured internal workflow; public internal signaling validates exact origin and delegated authority, then takes an atomic one-use database claim. Connection admission is 120 seconds, active conversation up to ten minutes. Every five seconds signaling checks delegated authority and terminates on refusal. NetEnroll uses its Redis-backed lease, live actor/account checks and exact plan receipts. No reusable login token is passed to Dograh. The model receives 27 fixed operational tools, including application draft and policy intent reads. It cannot send, dial, approve or directly execute a business mutation.
+
+## Receipt announcements
+
+The authenticated signaling poll returns the latest receipt-derived outcome, bound to session and plan/digest/revision. Only internal chained STT–LLM–TTS runs attach the result announcer. It waits for an idle tracked turn, avoids repeated outcome announcements, and queues an explicit `TTSSpeakFrame` through the existing pipeline. It never uses generated model text to decide whether a mutation succeeded. Partial, cancellation, expiry and recorded execution failure/uncertainty are distinct. Speech-to-speech adapters retain explicit result-query support; automatic speech in those adapters is not implemented. Delivery to an actual audio device is not guaranteed or verified. Outcome notifications are best effort while connected; authoritative results remain in NetEnroll history.
+
+## Limits and validation
+
+No actual workflow import, authenticated live voice test, provider latency measurement, integration database tests, or regression suite execution performed in this environment. GitHub checkout blocked by DNS. Run the repository's existing pytest suites against an isolated Dograh development database, including `api/tests/test_embed_server_sessions.py`, `api/tests/test_quantum_gateway_tools.py`, `api/tests/test_quantum_result_announcer.py`, signaling and Pipecat tests; exercise the companion NetEnroll PR #907 with actual test credentials and configured providers. Verify idle turn announcements, interruptions, logout, duplicate connections and cross-tenant refusal with real transport. No CI changes or production deployment. NetEnroll PR #907 includes application draft and issuance-event intent persistence, reviewed communications, and browser-owned specific-customer call reservation. These integrations are not live-verified. Compatible idle-agent microphone arbitration is not enabled. Automatic announcements for speech-to-speech adapters remain unsupported; the model can query authoritative results and visual history remains available. Dialing suspends Quantum audio, so call results must be reconciled visually.

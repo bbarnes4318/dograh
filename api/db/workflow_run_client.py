@@ -350,6 +350,27 @@ class WorkflowRunClient(BaseDBClient):
             ]
             return runs, total_count
 
+    async def claim_quantum_connection(self, run_id: int, workflow_id: int, organization_id: int) -> bool:
+        """One durable claim even across signaling workers; never reset on disconnect."""
+        from api.enums import WorkflowRunState
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(WorkflowRunModel)
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(WorkflowRunModel.id == run_id, WorkflowModel.id == workflow_id,
+                       WorkflowModel.organization_id == organization_id)
+                .with_for_update(of=WorkflowRunModel)
+            )
+            run = result.scalars().first()
+            if not run or run.is_completed or run.state not in (None, WorkflowRunState.INITIALIZED.value):
+                return False
+            context = dict(run.initial_context or {})
+            if context.get("quantum_internal_session") is not True or context.get("quantum_connection_claimed"):
+                return False
+            run.initial_context = {**context, "quantum_connection_claimed": True}
+            await session.commit()
+            return True
+
     async def update_workflow_run(
         self,
         run_id: int,

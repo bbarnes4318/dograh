@@ -652,9 +652,20 @@ async def _run_pipeline_impl(
         raise HTTPException(status_code=400, detail="Workflow run already completed")
 
     merged_call_context_vars = dict(workflow_run.initial_context or {})
+    from api.services.embed_server_sessions import configured_quantum_workflow
+    if configured_quantum_workflow(workflow_id):
+        if (merged_call_context_vars.get('quantum_internal_session') is not True
+                or merged_call_context_vars.get('quantum_connection_claimed') is not True
+                or workflow_run.mode != 'smallwebrtc'):
+            raise HTTPException(status_code=403, detail='Internal workflow requires delegated WebRTC session')
+    else:
+        merged_call_context_vars.pop('quantum_internal_session', None)
+        merged_call_context_vars.pop('quantum_connection_claimed', None)
+        call_context_vars = {k: v for k, v in (call_context_vars or {}).items() if k not in {'quantum_internal_session', 'quantum_connection_claimed'}}
     # If there is some extra call_context_vars, fold them in. Persistence
     # happens once below, after runtime_configuration is also resolved.
-    if call_context_vars:
+    # Server-bound internal sessions never accept browser context overrides.
+    if call_context_vars and not merged_call_context_vars.get("quantum_internal_session"):
         merged_call_context_vars = {**merged_call_context_vars, **call_context_vars}
 
     # Get workflow for metadata (name, organization_id, call_disposition_codes)
@@ -1418,6 +1429,12 @@ async def _run_pipeline_impl(
 
     register_audio_data_handler(audio_buffer, workflow_run_id, in_memory_audio_buffer)
 
+    quantum_announcer = None
+    if merged_call_context_vars.get('quantum_internal_session') is True and not is_realtime:
+        from api.services.pipecat.quantum_result_announcer import QuantumResultAnnouncer, register_announcer
+        quantum_announcer = QuantumResultAnnouncer(engine, merged_call_context_vars['quantum_session_id'], task.turn_tracking_observer)
+        register_announcer(workflow_run_id, quantum_announcer)
+
     try:
         # Run the pipeline
         await run_pipeline_worker(task)
@@ -1425,6 +1442,9 @@ async def _run_pipeline_impl(
     except asyncio.CancelledError:
         logger.warning("Received CancelledError in _run_pipeline")
     finally:
+        if quantum_announcer is not None:
+            from api.services.pipecat.quantum_result_announcer import unregister_announcer
+            unregister_announcer(workflow_run_id, quantum_announcer)
         # Close MCP sessions here, not in engine.cleanup(). The anyio cancel
         # scopes opened by MCPClient.start() in engine.initialize() are
         # task-affine; this finally runs in the same task as initialize(),
