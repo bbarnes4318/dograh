@@ -316,11 +316,13 @@ class CustomToolManager:
         """
         if self.quantum_internal:
             from api.services.workflow.quantum_gateway_tools import tool_definitions, invoke_quantum_tool
-            for name, _, _, _ in tool_definitions():
-                async def handler(params, tool_name=name):
+            def make_handler(tool_name):
+                async def handler(params: FunctionCallParams):
                     result = await invoke_quantum_tool(self._engine, await self.get_organization_id(), tool_name, params.arguments or {})
                     await params.result_callback(result)
-                self._engine.llm.register_function(name, handler, timeout_secs=15.0)
+                return handler
+            for name, _, _, _ in tool_definitions():
+                self._engine.llm.register_function(name, make_handler(name), timeout_secs=15.0)
             return
         organization_id = await self.get_organization_id()
         if not organization_id:

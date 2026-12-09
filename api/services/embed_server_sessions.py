@@ -43,6 +43,7 @@ SERVER_SESSIONS_ONLY = "serverSessionsOnly"
 SERVER_BOUND_MARKER = "embed_server_bound"
 QUANTUM_INTERNAL_MARKER = "quantum_internal_session"
 QUANTUM_CLAIM_MARKER = "quantum_connection_claimed"
+QUANTUM_CONNECT_BY = "quantum_connect_by"
 
 
 def configured_quantum_workflow(workflow_id: int) -> bool:
@@ -97,7 +98,7 @@ def _validate_context(initial_context: Optional[dict]) -> dict:
     context = dict(initial_context or {})
     if len(json.dumps(context, default=str)) > MAX_CONTEXT_BYTES:
         raise EmbedSessionError("initial_context is too large", 413)
-    for reserved in ("provider", SERVER_BOUND_MARKER, QUANTUM_INTERNAL_MARKER, QUANTUM_CLAIM_MARKER):
+    for reserved in ("provider", SERVER_BOUND_MARKER, QUANTUM_INTERNAL_MARKER, QUANTUM_CLAIM_MARKER, QUANTUM_CONNECT_BY):
         context.pop(reserved, None)
     return context
 
@@ -170,7 +171,7 @@ async def create_server_bound_session(
             **context,
             "provider": WorkflowRunMode.SMALLWEBRTC.value,
             SERVER_BOUND_MARKER: True,
-            **({QUANTUM_INTERNAL_MARKER: True} if require_quantum_internal else {}),
+            **({QUANTUM_INTERNAL_MARKER: True, QUANTUM_CONNECT_BY: (now + timedelta(seconds=min(ttl_seconds, 120))).isoformat()} if require_quantum_internal else {}),
         },
         definition_id=run_inputs.definition_id,
     )

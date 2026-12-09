@@ -940,7 +940,7 @@ async def public_signaling_websocket(
         not configured_quantum_workflow(workflow_run.workflow_id)
         or str(embed_token.organization_id) != os.environ.get('QUANTUM_INTERNAL_ORGANIZATION_ID')
         or websocket.headers.get('origin') != os.environ.get('QUANTUM_INTERNAL_BROWSER_ORIGIN')
-        or         not getattr(embed_token, "is_active", False)
+        or not getattr(embed_token, "is_active", False)
         or not requires_server_sessions(embed_token)
         or (embed_token.settings or {}).get("quantumInternal") is not True
         or not embed_session.expires_at
@@ -959,6 +959,21 @@ async def public_signaling_websocket(
 
     # Handle the WebSocket connection using the existing signaling manager
     if internal:
+        from api.services.workflow.quantum_gateway_tools import gateway_request
+        context = workflow_run.initial_context or {}
+        try:
+            connect_by = datetime.fromisoformat(context["quantum_connect_by"])
+            if connect_by <= datetime.now(UTC):
+                raise ValueError("connection deadline passed")
+        except (KeyError, TypeError, ValueError):
+            await websocket.close(code=1008, reason="Internal connection authorization expired")
+            return
+        session_id = context.get("quantum_session_id")
+        async def check():
+            return await gateway_request(session_id, embed_token.organization_id, workflow_run.id, "session_check", {})
+        if (await check()).get("status") != "ok":
+            await websocket.close(code=1008, reason="Delegated authority unavailable")
+            return
         remaining = (embed_session.expires_at - datetime.now(UTC)).total_seconds()
         if remaining <= 0:
             await websocket.close(code=1008, reason="Session expired")
@@ -966,14 +981,27 @@ async def public_signaling_websocket(
         if not await db_client.claim_quantum_connection(workflow_run.id, workflow_run.workflow_id, embed_token.organization_id):
             await websocket.close(code=1008, reason='Internal session already claimed')
             return
+        async def monitor_authority():
+            while True:
+                await asyncio.sleep(5)
+                if (await check()).get("status") != "ok":
+                    return
+
+        signal_task = asyncio.create_task(signaling_manager.handle_websocket(
+            websocket, embed_token.workflow_id, embed_session.workflow_run_id,
+            user, embed_token.organization_id, enforce_call_concurrency=True,
+            call_concurrency_source="public_embed",
+        ))
+        authority_task = asyncio.create_task(monitor_authority())
         try:
-            await asyncio.wait_for(signaling_manager.handle_websocket(
-                websocket, embed_token.workflow_id, embed_session.workflow_run_id,
-                user, embed_token.organization_id, enforce_call_concurrency=True,
-                call_concurrency_source="public_embed",
-            ), timeout=remaining)
-        except asyncio.TimeoutError:
-            await signaling_manager._close_websocket_if_connected(websocket, code=1000, reason="Session expired")
+            await asyncio.wait({signal_task, authority_task}, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (signal_task, authority_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(signal_task, authority_task, return_exceptions=True)
+            await signaling_manager._close_websocket_if_connected(websocket, code=1000, reason="Internal session ended")
+            await gateway_request(session_id, embed_token.organization_id, workflow_run.id, "session_close", {})
         return
     await signaling_manager.handle_websocket(
         websocket,

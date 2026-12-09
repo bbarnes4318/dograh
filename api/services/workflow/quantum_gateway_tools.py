@@ -14,6 +14,9 @@ def tool_definitions():
         ("get_available_capabilities", "Discover available authorized operational capabilities."),
         ("get_workspace_context", "Get server clock, local timezone, current customer and workflow revision."),
         ("get_customer_summary", "Read summary of the explicitly resolved customer."),
+        ("get_upcoming_appointments", "Read the resolved customer’s upcoming authorized appointments."),
+        ("get_pending_followups", "Read the resolved customer’s authorized open follow-up obligations."),
+        ("get_policy_status", "Read the resolved customer’s authorized policy lifecycle status."),
         ("get_latest_quote", "Retrieve latest authorized saved quote."),
         ("get_application_status", "Retrieve latest authorized application status."),
         ("get_recent_conversations", "Retrieve recent verified conversation context."),
@@ -26,6 +29,7 @@ def tool_definitions():
         *[(name, description, {}, []) for name, description in reads],
         ("search_customers", "Search authorized customers by name. Never assume a match; ask the user to choose.", {"name": {"type": "string"}}, ["name"]),
         ("resolve_customer", "Select a customer ID from current search only after explicit user selection.", {"customerId": {"type": "string"}}, ["customerId"]),
+        ("resolve_schedule", "Resolve an unambiguous future local wall time. Supply either localDate YYYY-MM-DD or relativeDays (tomorrow=1), and explicit hour/minute. Specify IANA timezone if different from browser timezone. Use returned dueAt in a proposal.", {"localDate": {"type":"string"}, "relativeDays":{"type":"integer","minimum":0,"maximum":365},"hour":{"type":"integer","minimum":0,"maximum":23},"minute":{"type":"integer","minimum":0,"maximum":59},"timeZone":{"type":"string"}}, ["hour","minute"]),
         ("propose_workflow", "Prepare ordered validated steps for visual review. No business mutations. Omit dueAt/durationMinutes for read-only steps.", {"steps": _STEPS}, ["steps"]),
         ("revise_workflow", "Replace an unapproved proposal, with current revision and complete intended steps. Never revise an approved plan.", {"steps": _STEPS, "revision": {"type": "integer", "minimum": 0}}, ["steps", "revision"]),
     ]
@@ -35,6 +39,10 @@ async def invoke_quantum_tool(engine, organization_id, tool_name, arguments):
     context = engine._call_context_vars
     if context.get("quantum_internal_session") is not True or tool_name not in {d[0] for d in tool_definitions()}:
         return {"status": "error", "message": "Tool unavailable"}
+    return await gateway_request(context.get("quantum_session_id"), organization_id, engine._workflow_run_id, tool_name, arguments)
+
+
+async def gateway_request(session_id, organization_id, run_id, tool_name, arguments):
     base = os.environ.get("QUANTUM_NETENROLL_GATEWAY_URL", "")
     secret = os.environ.get("QUANTUM_DOGRAH_GATEWAY_SECRET", "")
     workflow_id = os.environ.get("QUANTUM_INTERNAL_WORKFLOW_ID", "")
@@ -47,13 +55,13 @@ async def invoke_quantum_tool(engine, organization_id, tool_name, arguments):
             response = await client.post(
                 base.rstrip("/") + "/api/quantum-dograh/tool",
                 headers={"X-Quantum-Service": secret},
-                json={"sessionId": context.get("quantum_session_id"), "organizationId": organization_id,
-                      "workflowId": int(workflow_id), "runId": engine._workflow_run_id,
+                json={"sessionId": session_id, "organizationId": organization_id,
+                      "workflowId": int(workflow_id), "runId": run_id,
                       "call": {"tool": tool_name, "args": arguments}},
             )
         if response.status_code >= 400:
             body = response.json()
             return {"status": "error", "message": str(body.get("error", {}).get("message", "Request refused"))[:300]}
         return {"status": "ok", "data": response.json()["data"]}
-    except (ValueError, KeyError, TypeError, httpx.HTTPError):
+    except (ValueError, KeyError, TypeError, AttributeError, httpx.HTTPError):
         return {"status": "error", "message": "Authorized operational gateway unavailable. Do not claim success."}
