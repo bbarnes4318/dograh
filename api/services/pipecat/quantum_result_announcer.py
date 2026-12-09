@@ -24,6 +24,8 @@ def outcome_text(outcome: dict) -> str | None:
         if any(label is None for label in labels):
             return "The reviewed workflow has been recorded."
         if total == 1:
+            if completed[0].get("capability") == "appointment":
+                return "Your appointment booking has been recorded."
             return f"Recorded: {labels[0]}."
         return f"All {total} reviewed operations have been recorded, including " + " and ".join(dict.fromkeys(labels)) + "."
     if state == "cancelled":
