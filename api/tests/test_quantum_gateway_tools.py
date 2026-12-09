@@ -28,3 +28,10 @@ async def test_binding_is_not_taken_from_model_arguments():
         request.return_value = {"status": "ok"}
         await invoke_quantum_tool(engine, 2, "search_customers", {"name": "Mary"})
         request.assert_awaited_once_with("trusted", 2, 7, "search_customers", {"name": "Mary"})
+
+
+def test_operational_tools_have_closed_navigation_and_no_send_or_dial():
+    tools = {name: props for name, _, props, _ in tool_definitions()}
+    assert {'search_help','get_help_reference','get_available_workspaces','propose_navigation','prepare_communication','get_communication_context','get_next_followup_customer'} <= tools.keys()
+    assert 'url' not in tools['propose_navigation']
+    assert 'send_message' not in tools and 'dial' not in tools and 'approve' not in tools

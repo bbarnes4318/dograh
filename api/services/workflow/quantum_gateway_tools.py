@@ -13,6 +13,9 @@ def tool_definitions():
     reads = [
         ("get_available_capabilities", "Discover available authorized operational capabilities."),
         ("get_workspace_context", "Get server clock, local timezone, current customer and workflow revision."),
+        ("get_available_workspaces", "Discover closed workspace identifiers available in the current user’s shell."),
+        ("get_communication_context", "Retrieve verified linked customer communication thread identifiers and sender/recipient suffix."),
+        ("get_next_followup_customer", "Retrieve the next due authorized follow-up on the actor’s own queue. Not a dial reservation."),
         ("get_customer_summary", "Read summary of the explicitly resolved customer."),
         ("get_upcoming_appointments", "Read the resolved customer’s upcoming authorized appointments."),
         ("get_pending_followups", "Read the resolved customer’s authorized open follow-up obligations."),
@@ -27,6 +30,10 @@ def tool_definitions():
     ]
     return [
         *[(name, description, {}, []) for name, description in reads],
+        ("search_help", "Search the authorized Help Center catalog; use concise search terms.", {"query":{"type":"string"}}, ["query"]),
+        ("get_help_reference", "Retrieve an exact authorized article and optional section from search results and offer its native link.", {"articleId":{"type":"string"},"sectionId":{"type":"string"}}, ["articleId"]),
+        ("propose_navigation", "Offer a native user-opened workspace link. Use only a returned destination. useCustomer applies only to quote and customers.", {"destination":{"type":"string","enum":["today","workspace","followups","quote","applications","customers","messages","calls","performance","arena","playbook","account","help","product","dialer"]},"useCustomer":{"type":"boolean"}}, ["destination"]),
+        ("prepare_communication", "Prepare a customer SMS or email draft for native review. Never transmits. Use a verified conversation ID. Subject is required only for EMAIL; omit for SMS.", {"channel":{"type":"string","enum":["SMS","EMAIL"]},"conversationId":{"type":"string"},"body":{"type":"string"},"subject":{"type":"string"}}, ["channel","conversationId","body"]),
         ("search_customers", "Search authorized customers by name. Never assume a match; ask the user to choose.", {"name": {"type": "string"}}, ["name"]),
         ("resolve_customer", "Select a customer ID from current search only after explicit user selection.", {"customerId": {"type": "string"}}, ["customerId"]),
         ("resolve_schedule", "Resolve an unambiguous future local wall time. Supply either localDate YYYY-MM-DD or relativeDays (tomorrow=1), and explicit hour/minute. Specify IANA timezone if different from browser timezone. Use returned dueAt in a proposal.", {"localDate": {"type":"string"}, "relativeDays":{"type":"integer","minimum":0,"maximum":365},"hour":{"type":"integer","minimum":0,"maximum":23},"minute":{"type":"integer","minimum":0,"maximum":59},"timeZone":{"type":"string"}}, ["hour","minute"]),
