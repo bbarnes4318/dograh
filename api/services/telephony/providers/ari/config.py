@@ -89,9 +89,9 @@ class ARIConfigurationRequest(BaseModel):
         default_factory=list,
         description="List of SIP extensions/numbers for outbound calls (optional)",
     )
-    outbound_carrier: Literal["fractel", "mash"] = Field(
+    outbound_carrier: Literal["fractel", "mash", "sipsmart"] = Field(
         default="fractel",
-        description="Carrier for outbound AI calls: FracTEL, or Mash through the PVN SBC",
+        description="Carrier for outbound AI calls: FracTEL, Mash through the PVN SBC, or SIPSmart",
     )
     pool_numbers: List[str] = Field(
         default_factory=list,
@@ -112,5 +112,5 @@ class ARIConfigurationResponse(BaseModel):
     ws_client_name: str = ""
     external_pbx: Optional[VicidialExternalPBXConfiguration] = None
     from_numbers: List[str]
-    outbound_carrier: Literal["fractel", "mash"] = "fractel"
+    outbound_carrier: Literal["fractel", "mash", "sipsmart"] = "fractel"
     pool_numbers: List[str] = Field(default_factory=list)

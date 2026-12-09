@@ -30,6 +30,7 @@ _ENV = (
     "ARI_DIAL_PREFIX",
     "ARI_DIAL_FORMAT",
     "ARI_CALLER_TRUNKS",
+    "ARI_FRACTEL_TECH_PREFIX",
     "CAMPAIGN_DEFAULT_TRANSFER_DESTINATION",
     "CAMPAIGN_TRANSFER_DESTINATION_POLICY",
 )
@@ -297,7 +298,7 @@ def test_provider_uses_dialing_module():
     with open(path, encoding="utf-8") as handle:
         source = handle.read()
     assert re.search(r"outbound_endpoint\(\s*to_number, from_number", source)
-    assert "outbound_caller_id(from_number)" in source
+    assert re.search(r"outbound_caller_id\(\s*from_number, carrier=self.outbound_carrier", source)
     assert "transfer_endpoint(destination)" in source
 
 
@@ -353,3 +354,60 @@ class TestTransferDestinationPolicy:
         monkeypatch.setenv("CAMPAIGN_TRANSFER_DESTINATION_POLICY", "forced")
         with pytest.raises(ValueError, match="is not one of"):
             resolve_transfer_destination(_run("+15550000001"), _campaign())
+
+
+class TestSIPSmartOutbound:
+    @pytest.mark.parametrize("number", ["8655550100", "18655550100", "+18655550100"])
+    def test_e164(self, monkeypatch, number):
+        _apply(monkeypatch, {
+            "ARI_PJSIP_DEFAULT_TRUNK": "fractel",
+            "ARI_DIAL_PREFIX": "1234",
+            "ARI_DIAL_FORMAT": "nanp10",
+            "ARI_FRACTEL_TECH_PREFIX": "6125#",
+            "ARI_CALLER_TRUNKS": "sipsmart/nanp11:+18655550101",
+        })
+        assert outbound_endpoint(number, "8655550101", "sipsmart") == (
+            "PJSIP/+18655550100@sipsmart"
+        )
+        assert outbound_caller_id("8655550101", "sipsmart") == "+18655550101"
+        assert transfer_endpoint(number) == "PJSIP/6125#18655550100@fractel"
+        assert outbound_endpoint(number, "+18655550102", "mash") == (
+            "PJSIP/18655550100@mash"
+        )
+        assert outbound_endpoint(number, "+18655550102", "fractel") == (
+            "PJSIP/6125#18655550100@fractel"
+        )
+
+    @pytest.mark.parametrize("destination", ["1001", "PJSIP/1001@other", "1001@other", "+442079460000"])
+    def test_rejects_unsupported_destination(self, destination):
+        with pytest.raises(ValueError, match="SIPSmart requires"):
+            outbound_endpoint(destination, "+18655550101", "sipsmart")
+
+    @pytest.mark.parametrize("caller", [None, "anonymous", "1001"])
+    def test_rejects_invalid_caller(self, caller):
+        with pytest.raises(ValueError, match="SIPSmart requires"):
+            outbound_endpoint("+18655550100", caller, "sipsmart")
+
+    def test_conflicting_mapping_fails_closed(self, monkeypatch):
+        monkeypatch.setenv("ARI_CALLER_TRUNKS", "vonage/nanp11:+18655550101")
+        with pytest.raises(ValueError, match="conflicting trunk mapping"):
+            outbound_endpoint("+18655550100", "+18655550101", "sipsmart")
+        assert outbound_endpoint("+18655550100", "+18655550101") == (
+            "PJSIP/18655550100@vonage"
+        )
+
+    def test_config_and_ui(self):
+        from api.services.telephony.providers.ari import SPEC
+        from api.services.telephony.providers.ari.config import (
+            ARIConfigurationRequest, ARIConfigurationResponse,
+        )
+
+        config = ARIConfigurationRequest(
+            ari_endpoint="http://asterisk:8088", app_name="dograh",
+            app_password="test", outbound_carrier="sipsmart",
+        )
+        assert SPEC.config_loader(config.model_dump())["outbound_carrier"] == "sipsmart"
+        response = ARIConfigurationResponse(**config.model_dump())
+        assert response.outbound_carrier == "sipsmart"
+        field = next(f for f in SPEC.ui_metadata.fields if f.name == "outbound_carrier")
+        assert {o.value for o in field.options} == {"fractel", "mash", "sipsmart"}

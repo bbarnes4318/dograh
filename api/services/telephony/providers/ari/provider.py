@@ -118,7 +118,9 @@ class ARIProvider(TelephonyProvider):
         }
 
         if from_number:
-            params["callerId"] = outbound_caller_id(from_number)
+            params["callerId"] = outbound_caller_id(
+                from_number, carrier=self.outbound_carrier
+            )
 
         logger.info(
             f"[ARI] Initiating call to {sip_endpoint} "

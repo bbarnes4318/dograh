@@ -35,6 +35,11 @@ from those patches to these names is recorded in
     ``ARI_DIAL_PREFIX``/``ARI_DIAL_FORMAT`` on that trunk. Numbers routed by
     ``ARI_CALLER_TRUNKS`` are left alone.
 
+An ARI configuration can select SIPSmart for outbound US calls. This uses
+its own endpoint and E.164 formatting, independent of the legacy global
+number formatting. Existing conflicting caller-ID trunk mappings are rejected.
+Transfers retain the existing transfer routing.
+
 An ARI configuration can also send outbound calls through the Mash SBC
 (``outbound_carrier="mash"``): the destination then goes out as
 ``PJSIP/1XXXXXXXXXX@mash``, unless ``ARI_CALLER_TRUNKS`` routes the caller ID.
@@ -137,11 +142,25 @@ def _route_format(number: str, fmt: str) -> str:
     return digits[-10:] if fmt == "nanp10" else "1" + digits[-10:]
 
 
+def _sipsmart_e164(number: str | None) -> str:
+    """SIPSmart US destinations and caller IDs must be bare NANP numbers."""
+    match = re.fullmatch(r"(?:\+1|1)?([2-9]\d{9})", (number or "").strip())
+    if not match:
+        raise ValueError("SIPSmart requires a US NANP number in E.164 format")
+    return f"+1{match.group(1)}"
+
+
 def outbound_endpoint(
     to_number: str, caller: str | None = None, carrier: str = "fractel"
 ) -> str:
     """Dial string for an outbound AI call. ``carrier`` is the ARI
     configuration's ``outbound_carrier``."""
+    if carrier == "sipsmart":
+        caller_e164 = _sipsmart_e164(caller)
+        route = _caller_route(caller_e164)
+        if route and route[0] != "sipsmart":
+            raise ValueError("SIPSmart caller ID has a conflicting trunk mapping")
+        return f"PJSIP/{_sipsmart_e164(to_number)}@sipsmart"
     if _has_technology(to_number):
         return to_number
     route = _caller_route(caller)
@@ -157,8 +176,12 @@ def outbound_endpoint(
     return _with_trunk(_outbound_number(to_number), trunk)
 
 
-def outbound_caller_id(caller: str | None) -> str | None:
+def outbound_caller_id(
+    caller: str | None, carrier: str = "fractel"
+) -> str | None:
     """Caller ID as the chosen trunk expects it written."""
+    if carrier == "sipsmart":
+        return _sipsmart_e164(caller)
     route = _caller_route(caller)
     return _route_format(caller, route[1]) if route and caller else caller
 
