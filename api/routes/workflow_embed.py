@@ -224,6 +224,7 @@ async def deactivate_embed_token(
 class ServerEmbedSessionRequest(BaseModel):
     initial_context: Optional[dict] = None
     ttl_seconds: int = DEFAULT_TTL_SECONDS
+    require_quantum_internal: bool = False
     client_ip: Optional[str] = None
     user_agent: Optional[str] = None
     origin: Optional[str] = None
@@ -255,6 +256,7 @@ async def create_server_embed_session(
             organization_id=user.selected_organization_id,
             initial_context=body.initial_context,
             ttl_seconds=body.ttl_seconds,
+            require_quantum_internal=body.require_quantum_internal,
             client_ip=body.client_ip,
             user_agent=body.user_agent,
             origin=body.origin,

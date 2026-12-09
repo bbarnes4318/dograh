@@ -39,6 +39,7 @@ from api.services.workflow.run_creation import prepare_workflow_run_inputs
 SERVER_SESSIONS_ONLY = "serverSessionsOnly"
 #: Marker written into initial_context of a server-bound run.
 SERVER_BOUND_MARKER = "embed_server_bound"
+QUANTUM_INTERNAL_MARKER = "quantum_internal_session"
 
 MIN_TTL_SECONDS = 30
 MAX_TTL_SECONDS = 900
@@ -84,7 +85,7 @@ def _validate_context(initial_context: Optional[dict]) -> dict:
     context = dict(initial_context or {})
     if len(json.dumps(context, default=str)) > MAX_CONTEXT_BYTES:
         raise EmbedSessionError("initial_context is too large", 413)
-    for reserved in ("provider", SERVER_BOUND_MARKER):
+    for reserved in ("provider", SERVER_BOUND_MARKER, QUANTUM_INTERNAL_MARKER):
         context.pop(reserved, None)
     return context
 
@@ -95,6 +96,7 @@ async def create_server_bound_session(
     organization_id: int,
     initial_context: Optional[dict],
     ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    require_quantum_internal: bool = False,
     client_ip: Optional[str] = None,
     user_agent: Optional[str] = None,
     origin: Optional[str] = None,
@@ -122,6 +124,14 @@ async def create_server_bound_session(
     embed_token = tokens[0] if tokens else None
     if embed_token is None:
         raise EmbedSessionError("This workflow has no active embed token", 409)
+    if require_quantum_internal:
+        settings = embed_token.settings or {}
+        if not requires_server_sessions(embed_token) or settings.get("quantumInternal") is not True or not embed_token.allowed_domains or not origin:
+            raise EmbedSessionError("Dedicated internal server-only workflow required", 403)
+        from api.routes.public_embed import validate_origin
+
+        if not validate_origin(origin, embed_token.allowed_domains):
+            raise EmbedSessionError("Internal session origin not allowed", 403)
     now = datetime.now(UTC)
     if embed_token.expires_at and embed_token.expires_at < now:
         raise EmbedSessionError("Embed token has expired", 403)
@@ -139,6 +149,7 @@ async def create_server_bound_session(
             **context,
             "provider": WorkflowRunMode.SMALLWEBRTC.value,
             SERVER_BOUND_MARKER: True,
+            **({QUANTUM_INTERNAL_MARKER: True} if require_quantum_internal else {}),
         },
         definition_id=run_inputs.definition_id,
     )

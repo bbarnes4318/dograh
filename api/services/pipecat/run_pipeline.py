@@ -654,7 +654,8 @@ async def _run_pipeline_impl(
     merged_call_context_vars = dict(workflow_run.initial_context or {})
     # If there is some extra call_context_vars, fold them in. Persistence
     # happens once below, after runtime_configuration is also resolved.
-    if call_context_vars:
+    # Server-bound internal sessions never accept browser context overrides.
+    if call_context_vars and not merged_call_context_vars.get("quantum_internal_session"):
         merged_call_context_vars = {**merged_call_context_vars, **call_context_vars}
 
     # Get workflow for metadata (name, organization_id, call_disposition_codes)
