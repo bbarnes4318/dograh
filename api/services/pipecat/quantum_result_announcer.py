@@ -19,12 +19,12 @@ def outcome_text(outcome: dict) -> str | None:
     if len(completed) != done:
         return None
     if state == "completed" and done == total:
-        kinds = {"appointment": "appointment booking", "appointment_reschedule": "appointment rescheduling", "callback": "callback task", "followup": "follow-up task"}
+        kinds = {"appointment": "appointment booking", "appointment_reschedule": "appointment rescheduling", "callback": "callback task", "followup": "follow-up task", "prepare": "application draft, not a submission", "deferred": "issuance-dependent follow-up intent", "dial": "call reservation, not confirmed contact", "communication": "communication submission record, not confirmed delivery"}
         labels = [kinds.get(s.get("capability")) for s in completed]
         if any(label is None for label in labels):
             return "The reviewed workflow has been recorded."
         if total == 1:
-            return f"Your {labels[0]} has been recorded."
+            return f"Recorded: {labels[0]}."
         return f"All {total} reviewed operations have been recorded, including " + " and ".join(dict.fromkeys(labels)) + "."
     if state == "cancelled":
         return f"The remaining workflow was cancelled. {done} of {total} operations were recorded."

@@ -4,8 +4,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
-_CAPABILITIES = ["quote", "application", "history", "today", "arena", "prepare", "deferred", "callback", "followup", "appointment", "appointment_reschedule"]
+_CAPABILITIES = ["quote", "application", "history", "today", "arena", "prepare", "deferred", "callback", "followup", "appointment", "appointment_reschedule", "dial", "communication"]
 _STEP = {"type": "object", "properties": {"capability": {"type": "string", "enum": _CAPABILITIES}, "dueAt": {"type": "string", "description": "Exact clarified ISO timestamp with UTC offset for scheduled steps only."}, "durationMinutes": {"type": "integer", "minimum": 5, "maximum": 480}, "targetAppointmentId": {"type": "string", "description": "Only for appointment_reschedule: exact explicitly selected ID returned by get_upcoming_appointments."}}, "required": ["capability"]}
+_STEP["properties"].update({"purpose":{"type":"string"},"offsetMinutes":{"type":"integer","minimum":0,"maximum":525600},"targetApplicationId":{"type":"string"},"targetDraftId":{"type":"string"},"communication":{"type":"object","properties":{"channel":{"type":"string","enum":["SMS","EMAIL"]},"conversationId":{"type":"string"},"body":{"type":"string"},"subject":{"type":"string"}},"required":["channel","conversationId","body"]}})
 _STEPS = {"type": "array", "items": _STEP, "minItems": 1, "maxItems": 8}
 
 
@@ -22,6 +23,8 @@ def tool_definitions():
         ("get_policy_status", "Read the resolved customer’s authorized policy lifecycle status."),
         ("get_latest_quote", "Retrieve latest authorized saved quote."),
         ("get_application_status", "Retrieve latest authorized application status."),
+        ("get_application_drafts", "Read application drafts, not submitted applications."),
+        ("get_policy_intents", "Read authorized issuance follow-up intents."),
         ("get_recent_conversations", "Retrieve recent verified conversation context."),
         ("get_agent_performance", "Retrieve current actor's production today."),
         ("get_arena_progress", "Retrieve current actor's weekly Arena progress."),
@@ -33,11 +36,11 @@ def tool_definitions():
         ("search_help", "Search the authorized Help Center catalog; use concise search terms.", {"query":{"type":"string"}}, ["query"]),
         ("get_help_reference", "Retrieve an exact authorized article and optional section from search results and offer its native link.", {"articleId":{"type":"string"},"sectionId":{"type":"string"}}, ["articleId"]),
         ("propose_navigation", "Offer a native user-opened workspace link. Use only a returned destination. useCustomer applies only to quote and customers.", {"destination":{"type":"string","enum":["today","workspace","followups","quote","applications","customers","messages","calls","performance","arena","playbook","account","help","product","dialer"]},"useCustomer":{"type":"boolean"}}, ["destination"]),
-        ("prepare_communication", "Prepare a customer SMS or email draft for native review. Never transmits. Use a verified conversation ID. Subject is required only for EMAIL; omit for SMS.", {"channel":{"type":"string","enum":["SMS","EMAIL"]},"conversationId":{"type":"string"},"body":{"type":"string"},"subject":{"type":"string"}}, ["channel","conversationId","body"]),
+        ("prepare_communication", "Preview a customer SMS or email. Never transmits. Include exact content in a communication workflow step if sending is requested. Use a verified conversation ID. Subject is required only for EMAIL; omit for SMS.", {"channel":{"type":"string","enum":["SMS","EMAIL"]},"conversationId":{"type":"string"},"body":{"type":"string"},"subject":{"type":"string"}}, ["channel","conversationId","body"]),
         ("search_customers", "Search authorized customers by name. Never assume a match; ask the user to choose.", {"name": {"type": "string"}}, ["name"]),
         ("resolve_customer", "Select a customer ID from current search only after explicit user selection.", {"customerId": {"type": "string"}}, ["customerId"]),
         ("resolve_schedule", "Resolve an unambiguous future local wall time. Supply either localDate YYYY-MM-DD or relativeDays (tomorrow=1), and explicit hour/minute. Specify IANA timezone if different from browser timezone. Use returned dueAt in a proposal.", {"localDate": {"type":"string"}, "relativeDays":{"type":"integer","minimum":0,"maximum":365},"hour":{"type":"integer","minimum":0,"maximum":23},"minute":{"type":"integer","minimum":0,"maximum":59},"timeZone":{"type":"string"}}, ["hour","minute"]),
-        ("propose_workflow", "Prepare ordered validated steps for visual review. No business mutations. Omit dueAt/durationMinutes for read-only steps.", {"steps": _STEPS}, ["steps"]),
+        ("propose_workflow", "Prepare ordered validated steps for visual review. No direct mutations. For prepare then deferred, put prepare first. Deferred requires explicit purpose and elapsed offsetMinutes and exact draft/application ID or preceding prepare. For communication use verified conversation ID and exact content. Dial is a specific-customer call for human approval, never model initiated. Omit unrelated fields.", {"steps": _STEPS}, ["steps"]),
         ("revise_workflow", "Replace an unapproved proposal, with current revision and complete intended steps. Never revise an approved plan.", {"steps": _STEPS, "revision": {"type": "integer", "minimum": 0}}, ["steps", "revision"]),
     ]
 
