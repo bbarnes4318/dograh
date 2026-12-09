@@ -1,0 +1,5 @@
+; Dedicated reject-only context; do not route inbound calls through this trunk.
+[sipsmart-no-inbound]
+exten => _X.,1,Hangup(21)
+exten => _+X.,1,Hangup(21)
+exten => s,1,Hangup(21)

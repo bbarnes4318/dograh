@@ -1,0 +1,21 @@
+; Add only to the actual persistent Asterisk config after reviewing includes.
+; Outbound IP-authenticated trunk; no registration or inbound identify rule.
+[sipsmart]
+type=aor
+contact=sip:sip.sipsmart.io:5060
+qualify_frequency=0
+
+[sipsmart]
+type=endpoint
+aors=sipsmart
+context=sipsmart-no-inbound
+disallow=all
+allow=ulaw,alaw
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+dtmf_mode=rfc4733
+from_domain=sip.sipsmart.io
+send_pai=yes
+trust_id_outbound=yes
