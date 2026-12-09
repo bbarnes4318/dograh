@@ -4,8 +4,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-_CAPABILITIES = ["quote", "application", "history", "today", "arena", "prepare", "deferred", "callback", "followup", "appointment"]
-_STEP = {"type": "object", "properties": {"capability": {"type": "string", "enum": _CAPABILITIES}, "dueAt": {"type": "string", "description": "Exact clarified ISO timestamp with UTC offset for scheduled steps only."}, "durationMinutes": {"type": "integer", "minimum": 5, "maximum": 480}}, "required": ["capability"]}
+_CAPABILITIES = ["quote", "application", "history", "today", "arena", "prepare", "deferred", "callback", "followup", "appointment", "appointment_reschedule"]
+_STEP = {"type": "object", "properties": {"capability": {"type": "string", "enum": _CAPABILITIES}, "dueAt": {"type": "string", "description": "Exact clarified ISO timestamp with UTC offset for scheduled steps only."}, "durationMinutes": {"type": "integer", "minimum": 5, "maximum": 480}, "targetAppointmentId": {"type": "string", "description": "Only for appointment_reschedule: exact explicitly selected ID returned by get_upcoming_appointments."}}, "required": ["capability"]}
 _STEPS = {"type": "array", "items": _STEP, "minItems": 1, "maxItems": 8}
 
 
