@@ -13,6 +13,7 @@ server instead. These tests pin:
 """
 
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -225,10 +226,13 @@ async def test_quantum_refuses_non_dedicated_workflow(settings):
 
 
 @pytest.mark.asyncio
-async def test_quantum_marker_is_server_controlled():
+async def test_quantum_marker_is_server_controlled(monkeypatch):
+    monkeypatch.setenv('QUANTUM_INTERNAL_WORKFLOW_ID','3')
+    monkeypatch.setenv('QUANTUM_INTERNAL_ORGANIZATION_ID','11')
+    monkeypatch.setenv('QUANTUM_INTERNAL_BROWSER_ORIGIN','https://demo.holidayvoices.help')
     db = _patch_db(_token(settings={"serverSessionsOnly": True, "quantumInternal": True}))
     await svc.create_server_bound_session(
-        workflow_id=3, organization_id=11, initial_context={"quantum_internal_session": False},
+        workflow_id=3, organization_id=11, initial_context={"quantum_internal_session": False,"quantum_session_id":str(uuid4())},
         require_quantum_internal=True, origin="https://demo.holidayvoices.help",
     )
     assert db.create_workflow_run.await_args.kwargs["initial_context"]["quantum_internal_session"] is True
@@ -259,3 +263,11 @@ async def test_quantum_signaling_rejects_origin_mismatch():
     await public_signaling_websocket(ws, "emb_session_x")
     assert ws.close.await_args.kwargs["reason"] == "Internal session unavailable"
     mgr.handle_websocket.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_dedicated_token_cannot_use_ordinary_server_session():
+    db = _patch_db(_token(settings={"serverSessionsOnly": True, "quantumInternal": True}))
+    with pytest.raises(svc.EmbedSessionError):
+        await svc.create_server_bound_session(workflow_id=3, organization_id=11, initial_context={})
+    db.create_workflow_run.assert_not_called()

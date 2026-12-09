@@ -236,6 +236,7 @@ class ServerEmbedSessionResponse(BaseModel):
     workflow_id: int
     expires_at: datetime
     quantum_internal: bool = False
+    organization_id: int
 
 
 @router.post("/{workflow_id}/embed-sessions")
@@ -270,4 +271,5 @@ async def create_server_embed_session(
         workflow_id=session.workflow_id,
         expires_at=session.expires_at,
         quantum_internal=body.require_quantum_internal,
+        organization_id=user.selected_organization_id,
     )

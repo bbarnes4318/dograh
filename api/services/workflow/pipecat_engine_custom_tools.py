@@ -208,6 +208,10 @@ class CustomToolManager:
         """Get the organization ID from the engine (shared cache)."""
         return await self._engine._get_organization_id()
 
+    @property
+    def quantum_internal(self) -> bool:
+        return self._engine._call_context_vars.get('quantum_internal_session') is True
+
     async def get_tool_schemas(
         self,
         tool_uuids: list[str],
@@ -224,6 +228,9 @@ class CustomToolManager:
         Returns:
             List of FunctionSchema objects for LLM
         """
+        if self.quantum_internal:
+            from api.services.workflow.quantum_gateway_tools import tool_definitions
+            return [get_function_schema(name, description, properties=properties, required=required) for name, description, properties, required in tool_definitions()]
         organization_id = await self.get_organization_id()
         if not organization_id:
             logger.warning("Cannot fetch custom tools: organization_id not available")
@@ -307,6 +314,14 @@ class CustomToolManager:
                 raw MCP tool names to expose. None (default) exposes all tools.
                 Empty dict or entry with [] suppresses all tools for that uuid.
         """
+        if self.quantum_internal:
+            from api.services.workflow.quantum_gateway_tools import tool_definitions, invoke_quantum_tool
+            for name, _, _, _ in tool_definitions():
+                async def handler(params, tool_name=name):
+                    result = await invoke_quantum_tool(self._engine, await self.get_organization_id(), tool_name, params.arguments or {})
+                    await params.result_callback(result)
+                self._engine.llm.register_function(name, handler, timeout_secs=15.0)
+            return
         organization_id = await self.get_organization_id()
         if not organization_id:
             logger.warning(

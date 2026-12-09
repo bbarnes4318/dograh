@@ -652,6 +652,16 @@ async def _run_pipeline_impl(
         raise HTTPException(status_code=400, detail="Workflow run already completed")
 
     merged_call_context_vars = dict(workflow_run.initial_context or {})
+    from api.services.embed_server_sessions import configured_quantum_workflow
+    if configured_quantum_workflow(workflow_id):
+        if (merged_call_context_vars.get('quantum_internal_session') is not True
+                or merged_call_context_vars.get('quantum_connection_claimed') is not True
+                or workflow_run.mode != 'smallwebrtc'):
+            raise HTTPException(status_code=403, detail='Internal workflow requires delegated WebRTC session')
+    else:
+        merged_call_context_vars.pop('quantum_internal_session', None)
+        merged_call_context_vars.pop('quantum_connection_claimed', None)
+        call_context_vars = {k: v for k, v in (call_context_vars or {}).items() if k not in {'quantum_internal_session', 'quantum_connection_claimed'}}
     # If there is some extra call_context_vars, fold them in. Persistence
     # happens once below, after runtime_configuration is also resolved.
     # Server-bound internal sessions never accept browser context overrides.

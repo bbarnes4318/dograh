@@ -26,7 +26,9 @@ run has started, the signaling endpoint will not start it again.
 from __future__ import annotations
 
 import json
+import os
 import secrets
+from uuid import UUID
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
@@ -40,6 +42,16 @@ SERVER_SESSIONS_ONLY = "serverSessionsOnly"
 #: Marker written into initial_context of a server-bound run.
 SERVER_BOUND_MARKER = "embed_server_bound"
 QUANTUM_INTERNAL_MARKER = "quantum_internal_session"
+QUANTUM_CLAIM_MARKER = "quantum_connection_claimed"
+
+
+def configured_quantum_workflow(workflow_id: int) -> bool:
+    return str(workflow_id) == os.environ.get("QUANTUM_INTERNAL_WORKFLOW_ID")
+
+
+def is_quantum_token(embed_token: Any) -> bool:
+    settings = getattr(embed_token, "settings", None) or {}
+    return settings.get("quantumInternal") is True or configured_quantum_workflow(getattr(embed_token, "workflow_id", 0))
 
 MIN_TTL_SECONDS = 30
 MAX_TTL_SECONDS = 900
@@ -64,7 +76,7 @@ class ServerBoundSession:
 
 def requires_server_sessions(embed_token: Any) -> bool:
     settings = getattr(embed_token, "settings", None) or {}
-    return bool(settings.get(SERVER_SESSIONS_ONLY))
+    return bool(settings.get(SERVER_SESSIONS_ONLY)) or is_quantum_token(embed_token)
 
 
 def session_already_used(embed_token: Any, workflow_run: Any) -> bool:
@@ -85,7 +97,7 @@ def _validate_context(initial_context: Optional[dict]) -> dict:
     context = dict(initial_context or {})
     if len(json.dumps(context, default=str)) > MAX_CONTEXT_BYTES:
         raise EmbedSessionError("initial_context is too large", 413)
-    for reserved in ("provider", SERVER_BOUND_MARKER, QUANTUM_INTERNAL_MARKER):
+    for reserved in ("provider", SERVER_BOUND_MARKER, QUANTUM_INTERNAL_MARKER, QUANTUM_CLAIM_MARKER):
         context.pop(reserved, None)
     return context
 
@@ -124,14 +136,23 @@ async def create_server_bound_session(
     embed_token = tokens[0] if tokens else None
     if embed_token is None:
         raise EmbedSessionError("This workflow has no active embed token", 409)
+    dedicated = any(is_quantum_token(token) for token in tokens) or configured_quantum_workflow(workflow_id)
+    if dedicated and not require_quantum_internal:
+        raise EmbedSessionError("Dedicated internal workflow requires internal session", 403)
     if require_quantum_internal:
         settings = embed_token.settings or {}
-        if not requires_server_sessions(embed_token) or settings.get("quantumInternal") is not True or not embed_token.allowed_domains or not origin:
+        if not configured_quantum_workflow(workflow_id) or str(organization_id) != os.environ.get("QUANTUM_INTERNAL_ORGANIZATION_ID") or origin != os.environ.get("QUANTUM_INTERNAL_BROWSER_ORIGIN") or settings.get(SERVER_SESSIONS_ONLY) is not True or settings.get("quantumInternal") is not True or not embed_token.allowed_domains or not origin:
             raise EmbedSessionError("Dedicated internal server-only workflow required", 403)
         from api.routes.public_embed import validate_origin
 
         if not validate_origin(origin, embed_token.allowed_domains):
             raise EmbedSessionError("Internal session origin not allowed", 403)
+        try:
+            if set(context) != {"quantum_session_id"}:
+                raise ValueError("unexpected context")
+            UUID(context["quantum_session_id"])
+        except (ValueError, TypeError, AttributeError):
+            raise EmbedSessionError("Invalid delegated session reference", 400)
     now = datetime.now(UTC)
     if embed_token.expires_at and embed_token.expires_at < now:
         raise EmbedSessionError("Embed token has expired", 403)

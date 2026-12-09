@@ -154,7 +154,7 @@ async def compose_functions_for_node(
         functions.append(kb_schema)
 
     # Custom tools
-    if node.tool_uuids and custom_tool_manager:
+    if custom_tool_manager and (node.tool_uuids or (custom_tool_manager.quantum_internal and not node.is_end)):
         custom_tool_schemas = await custom_tool_manager.get_tool_schemas(
             node.tool_uuids,
             mcp_tool_filters=getattr(node, "mcp_tool_filters", None),

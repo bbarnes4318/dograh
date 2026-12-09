@@ -854,6 +854,10 @@ async def signaling_websocket(
         )
         raise HTTPException(status_code=400, detail="workflow_run_workflow_mismatch")
 
+    from api.services.embed_server_sessions import configured_quantum_workflow
+    if configured_quantum_workflow(workflow_id) or (workflow_run.initial_context or {}).get('quantum_internal_session'):
+        await websocket.close(code=1008, reason='Internal workflow requires delegated embed session')
+        return
     await signaling_manager.handle_websocket(
         websocket,
         workflow_id,
@@ -908,7 +912,7 @@ async def public_signaling_websocket(
 
     # Server-bound sessions are single use: a started or finished run is never
     # restarted from a replayed session token (each start is a new, paid call).
-    from api.services.embed_server_sessions import QUANTUM_INTERNAL_MARKER, requires_server_sessions, session_already_used
+    from api.services.embed_server_sessions import QUANTUM_INTERNAL_MARKER, configured_quantum_workflow, is_quantum_token, requires_server_sessions, session_already_used
 
     if session_already_used(embed_token, workflow_run):
         await websocket.close(code=1008, reason="session_already_used")
@@ -929,8 +933,14 @@ async def public_signaling_websocket(
         return
 
     internal = (getattr(workflow_run, "initial_context", None) or {}).get(QUANTUM_INTERNAL_MARKER) is True
+    if (is_quantum_token(embed_token) or configured_quantum_workflow(workflow_run.workflow_id)) and not internal:
+        await websocket.close(code=1008, reason='Internal session required')
+        return
     if internal and (
-        not getattr(embed_token, "is_active", False)
+        not configured_quantum_workflow(workflow_run.workflow_id)
+        or str(embed_token.organization_id) != os.environ.get('QUANTUM_INTERNAL_ORGANIZATION_ID')
+        or websocket.headers.get('origin') != os.environ.get('QUANTUM_INTERNAL_BROWSER_ORIGIN')
+        or         not getattr(embed_token, "is_active", False)
         or not requires_server_sessions(embed_token)
         or (embed_token.settings or {}).get("quantumInternal") is not True
         or not embed_session.expires_at
@@ -952,6 +962,9 @@ async def public_signaling_websocket(
         remaining = (embed_session.expires_at - datetime.now(UTC)).total_seconds()
         if remaining <= 0:
             await websocket.close(code=1008, reason="Session expired")
+            return
+        if not await db_client.claim_quantum_connection(workflow_run.id, workflow_run.workflow_id, embed_token.organization_id):
+            await websocket.close(code=1008, reason='Internal session already claimed')
             return
         try:
             await asyncio.wait_for(signaling_manager.handle_websocket(

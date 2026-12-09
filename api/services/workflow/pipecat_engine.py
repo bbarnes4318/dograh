@@ -750,7 +750,7 @@ class PipecatEngine:
                 )
 
         # Register custom tool handlers for this node
-        if node.tool_uuids and self._custom_tool_manager:
+        if self._custom_tool_manager and (node.tool_uuids or (self._custom_tool_manager.quantum_internal and not node.is_end)):
             await self._custom_tool_manager.register_handlers(
                 node.tool_uuids,
                 mcp_tool_filters=getattr(node, "mcp_tool_filters", None),
