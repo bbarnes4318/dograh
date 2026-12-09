@@ -70,11 +70,13 @@ _UI_METADATA = ProviderUIMetadata(
             required=False,
             description=(
                 "Carrier for outbound AI calls. Mash Telecom goes through the PVN "
-                "SBC, which also picks the caller ID from its DID pool."
+                "SBC, which also picks the caller ID from its DID pool. "
+                "SIPSmart requires a provisioned Asterisk trunk and authorized caller IDs."
             ),
             options=[
                 ProviderUIOption(value="fractel", label="FracTEL"),
                 ProviderUIOption(value="mash", label="Mash Telecom"),
+                ProviderUIOption(value="sipsmart", label="SIPSmart"),
             ],
         ),
         ProviderUIField(
