@@ -982,10 +982,15 @@ async def public_signaling_websocket(
             await websocket.close(code=1008, reason='Internal session already claimed')
             return
         async def monitor_authority():
+            from api.services.pipecat.quantum_result_announcer import deliver_quantum_outcome
             while True:
                 await asyncio.sleep(5)
-                if (await check()).get("status") != "ok":
+                response = await check()
+                if response.get("status") != "ok":
                     return
+                data = response.get("data")
+                if isinstance(data, dict):
+                    await deliver_quantum_outcome(workflow_run.id, data)
 
         signal_task = asyncio.create_task(signaling_manager.handle_websocket(
             websocket, embed_token.workflow_id, embed_session.workflow_run_id,

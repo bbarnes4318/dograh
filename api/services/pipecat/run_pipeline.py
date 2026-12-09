@@ -1429,6 +1429,12 @@ async def _run_pipeline_impl(
 
     register_audio_data_handler(audio_buffer, workflow_run_id, in_memory_audio_buffer)
 
+    quantum_announcer = None
+    if merged_call_context_vars.get('quantum_internal_session') is True and not is_realtime:
+        from api.services.pipecat.quantum_result_announcer import QuantumResultAnnouncer, register_announcer
+        quantum_announcer = QuantumResultAnnouncer(engine, merged_call_context_vars['quantum_session_id'], task.turn_tracking_observer)
+        register_announcer(workflow_run_id, quantum_announcer)
+
     try:
         # Run the pipeline
         await run_pipeline_worker(task)
@@ -1436,6 +1442,9 @@ async def _run_pipeline_impl(
     except asyncio.CancelledError:
         logger.warning("Received CancelledError in _run_pipeline")
     finally:
+        if quantum_announcer is not None:
+            from api.services.pipecat.quantum_result_announcer import unregister_announcer
+            unregister_announcer(workflow_run_id, quantum_announcer)
         # Close MCP sessions here, not in engine.cleanup(). The anyio cancel
         # scopes opened by MCPClient.start() in engine.initialize() are
         # task-affine; this finally runs in the same task as initialize(),
