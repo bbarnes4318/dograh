@@ -7,7 +7,8 @@ import { BRAND_COOKIE, BRAND_QUERY_PARAM, isBrandKey } from '@/lib/brand';
 const OSS_TOKEN_COOKIE = 'dograh_auth_token';
 
 // Paths that don't require authentication in OSS mode
-const PUBLIC_PATHS = ['/auth/login', '/auth/signup'];
+// The public website widget must load without a Dograh login.
+const PUBLIC_PATHS = ['/auth/login', '/auth/signup', '/embed/'];
 
 let cachedAuthProvider: string | null = null;
 

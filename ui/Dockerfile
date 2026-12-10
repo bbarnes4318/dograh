@@ -34,6 +34,10 @@ COPY ui/sentry.server.config.ts ./
 COPY ui/postcss.config.mjs ./
 COPY ui/public ./public
 COPY ui/src ./src
+COPY ui/scripts/check-production-embed.cjs ./scripts/check-production-embed.cjs
+
+# Required public embed contract: fail the production build before Next compiles.
+RUN node scripts/check-production-embed.cjs
 
 # Set build-time environment variables (needed for Next.js build)
 ENV NEXT_PUBLIC_NODE_ENV="oss"

@@ -1,0 +1,5 @@
+# Production UI release contract
+
+Production UI builds must use `hopwhistle/customizations` through the PR #105 deployment guard, never main. A backend PR containing UI requirements is not release-ready until its UI changes and focused tests are merged into that branch. The Dockerfile runs the embed contract before compiling. Run locally: `node ui/scripts/check-production-embed.cjs`.
+
+The release owner must verify the approved full commit SHA, deployed image revision, actual public widget HTTP 200 with JavaScript (no redirect), protected-route authentication, NetEnroll/Holiday Voices branding, Voice Studio, Live Results, Inbound Routing, and real Claire audio plus visitor-isolated commerce tools. Exercise failure cleanup and an existing insurance agent. A passing mocked test is not live product acceptance. For future cross-branch frontend changes, extend this contract with the required behavior and add it to the customized branch before declaring the feature ready. Never reinstall Claire or restart the API to repair the UI. Keep previous immutable image tags for rollback; use the existing guard and shared lock.
