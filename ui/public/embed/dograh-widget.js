@@ -612,7 +612,10 @@
   /**
    * Start voice call
    */
-  async function startCall() {
+  async function startCall(options) {
+    // Server-issued sessions skip anonymous /init. A DOM click event is not a session.
+    const preIssued = options && typeof options.sessionToken === 'string' ? options : null;
+    state.turnCredentials = null;
     state.gracefulDisconnect = false;
     updateStatus('connecting', 'Connecting...', 'Please wait while we establish the connection');
 
@@ -622,7 +625,11 @@
 
     try {
       // Initialize session if using embed token
-      if (state.config.token) {
+      if (preIssued) {
+        state.sessionToken = preIssued.sessionToken;
+        state.workflowRunId = preIssued.workflowRunId || null;
+        await fetchTurnCredentials();
+      } else if (state.config.token) {
         await initializeEmbedSession();
       } else {
         // Direct mode with workflow and run IDs
@@ -799,8 +806,12 @@
     };
 
     // Monitor connection state
-    state.pc.oniceconnectionstatechange = handlePeerConnectionStateChange;
-    state.pc.onconnectionstatechange = handlePeerConnectionStateChange;
+    const pc = state.pc;
+    const onStateChange = () => {
+      if (state.pc === pc) handlePeerConnectionStateChange();
+    };
+    pc.oniceconnectionstatechange = onStateChange;
+    pc.onconnectionstatechange = onStateChange;
     state.pc.onicecandidate = sendIceCandidate;
   }
 
@@ -872,34 +883,43 @@
       // Use public signaling endpoint for embed tokens
       const wsUrl = `${state.config.apiBaseUrl.replace('http', 'ws')}/api/v1/ws/public/signaling/${state.sessionToken}`;
 
-      state.ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(wsUrl);
+      state.ws = ws;
+      let opened = false;
       state.pcId = generatePeerId();
 
-      state.ws.onopen = () => {
+      ws.onopen = () => {
+        opened = true;
         console.log('WebSocket connected');
         resolve();
       };
 
-      state.ws.onerror = (error) => {
+      ws.onerror = (error) => {
         console.error('WebSocket error:', error);
         reject(error);
       };
 
-      state.ws.onclose = (event) => {
+      ws.onclose = (event) => {
         console.log('WebSocket closed');
+        if (!opened) reject(new Error('Signaling closed before connection'));
+        // Ignore a close from an already torn-down or superseded call.
+        if (state.ws !== ws) return;
         state.ws = null;
+        if (!opened) return;
 
         if (event.reason === 'call ended') {
           stopCall({ graceful: true, closeWebSocket: false });
           return;
         }
 
-        if (state.connectionStatus === 'connected' && !state.gracefulDisconnect) {
-          updateStatus('failed', 'Connection lost', 'The call has been disconnected');
+        if (!state.gracefulDisconnect && ['connecting', 'connected'].includes(state.connectionStatus)) {
+          stopCall({ graceful: false, closeWebSocket: false, status: 'failed',
+            text: 'Connection lost', subtext: 'The call has been disconnected' });
         }
       };
 
-      state.ws.onmessage = async (event) => {
+      ws.onmessage = async (event) => {
+        if (state.ws !== ws) return;
         try {
           const message = JSON.parse(event.data);
           await handleWebSocketMessage(message);
@@ -943,7 +963,13 @@
 
       case 'error':
         console.error('Server error:', message.payload);
-        updateStatus('failed', 'Server error', message.payload.message || 'An error occurred');
+        // Tear down the transport so late ICE events cannot restore 'connected'.
+        stopCall({
+          graceful: true,
+          status: 'failed',
+          text: 'Server error',
+          subtext: (message.payload && message.payload.message) || 'An error occurred'
+        });
         break;
 
       case 'call-ended':
