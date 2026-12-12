@@ -17,6 +17,8 @@ def tool_definitions():
         ("get_available_workspaces", "Discover closed workspace identifiers available in the current user’s shell."),
         ("get_communication_context", "Retrieve verified linked customer communication thread identifiers and sender/recipient suffix."),
         ("get_next_followup_customer", "Retrieve the next due authorized follow-up on the actor’s own queue. Not a dial reservation."),
+        ("get_my_workday", "Read the current agent’s own open appointments and scheduled follow-ups without selecting a customer. Seven-day appointment window; no appointment mutation authority."),
+        ("get_recovery_opportunities", "Read possible unfinished preparations and saved quotes for the current agent to review. Not a dial reservation, application submission or permission to contact."),
         ("get_customer_summary", "Read summary of the explicitly resolved customer."),
         ("get_upcoming_appointments", "Read the resolved customer’s upcoming authorized appointments."),
         ("get_pending_followups", "Read the resolved customer’s authorized open follow-up obligations."),
