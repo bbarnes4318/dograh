@@ -35,3 +35,9 @@ def test_operational_tools_have_closed_navigation_and_no_send_or_dial():
     assert {'search_help','get_help_reference','get_available_workspaces','propose_navigation','prepare_communication','get_communication_context','get_next_followup_customer'} <= tools.keys()
     assert 'url' not in tools['propose_navigation']
     assert 'send_message' not in tools and 'dial' not in tools and 'approve' not in tools
+
+
+def test_agent_intelligence_tools_accept_no_model_supplied_scope():
+    definitions = {name: (props, required) for name, _, props, required in tool_definitions()}
+    assert definitions["get_my_workday"] == ({}, [])
+    assert definitions["get_recovery_opportunities"] == ({}, [])
