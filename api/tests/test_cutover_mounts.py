@@ -390,7 +390,7 @@ KIT_REPEAT_CALLERS = """
 async def check_inbound_caller(
     organization_id: int, caller_number: Optional[str]
 ) -> InboundCallerDecision:
-    if os.environ.get("INBOUND_ONE_CALL_PER_CALLER", "true") == "false":
+    if os.environ.get("INBOUND_ONE_CALL_PER_CALLER", "false") != "true":
         return InboundCallerDecision(admit=True)
 """
 KIT_ARI_MANAGER_STAGED = """

@@ -22,6 +22,12 @@ GRAPH = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _rule_on(monkeypatch):
+    # The rule is off by default; these tests exercise it switched on.
+    monkeypatch.setenv("INBOUND_ONE_CALL_PER_CALLER", "true")
+
+
 def _fake_db(*, ours=False, live=False, answered=False):
     return SimpleNamespace(
         is_organization_phone_number=AsyncMock(return_value=ours),
@@ -73,6 +79,14 @@ async def test_numbers_that_are_not_a_customer_number_are_not_checked(
     db = _fake_db(answered=True)
     monkeypatch.setattr(repeat_callers, "db_client", db)
     assert (await check_inbound_caller(11, caller)).admit
+    db.inbound_caller_has_answered_call.assert_not_awaited()
+
+
+async def test_rule_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("INBOUND_ONE_CALL_PER_CALLER", raising=False)
+    db = _fake_db(answered=True)
+    monkeypatch.setattr(repeat_callers, "db_client", db)
+    assert (await check_inbound_caller(11, "+15557650000")).admit
     db.inbound_caller_has_answered_call.assert_not_awaited()
 
 

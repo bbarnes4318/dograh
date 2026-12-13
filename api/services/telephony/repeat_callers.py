@@ -21,7 +21,7 @@ counted as the customer's own call.
 Only answered calls count: a call refused here, or for any other reason
 before a run was created, does not use up the customer's one call.
 
-``INBOUND_ONE_CALL_PER_CALLER=false`` turns the rule off. Withheld numbers,
+The rule is OFF by default (callers may call back any number of times); ``INBOUND_ONE_CALL_PER_CALLER=true`` turns it on. Withheld numbers,
 SIP URIs and anything that is not a US number are not checked.
 """
 
@@ -52,7 +52,7 @@ class InboundCallerDecision:
 
 def rule_enabled(env: Optional[dict] = None) -> bool:
     source = os.environ if env is None else env
-    return source.get("INBOUND_ONE_CALL_PER_CALLER", "true").strip().lower() != "false"
+    return source.get("INBOUND_ONE_CALL_PER_CALLER", "false").strip().lower() == "true"
 
 
 async def check_inbound_caller(
