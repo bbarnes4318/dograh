@@ -271,7 +271,9 @@ class DograhAssemblyAISTTService(AssemblyAISTTService):
             # with the same parameters would only repeat the failure.
             self._reconnect_on_error = False
         logger.error(f"{self} AssemblyAI error {code}: {text} (retryable={retryable})")
-        await self.push_error(error_msg=f"AssemblyAI error {code}: {text}")
+        await self.push_error(
+            error_msg=f"AssemblyAI error {code}: {text}", fatal=not retryable
+        )
 
     async def _handle_transcription(self, message: TurnMessage):
         if not message.transcript:

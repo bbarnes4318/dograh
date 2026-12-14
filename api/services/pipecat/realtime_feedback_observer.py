@@ -54,10 +54,16 @@ from pipecat.frames.frames import (
     FunctionCallResultFrame,
     InterimTranscriptionFrame,
     InterruptionFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
     MetricsFrame,
     StopFrame,
     TranscriptionFrame,
+    TTSAudioRawFrame,
     TTSSpeakFrame,
+    TTSStartedFrame,
+    TTSStoppedFrame,
     TTSTextFrame,
     UserMuteStartedFrame,
     UserMuteStoppedFrame,
@@ -90,6 +96,7 @@ class RealtimeFeedbackObserver(BaseObserver):
         self,
         ws_sender: Callable[[dict], Awaitable[None]],
         logs_buffer: Optional["InMemoryLogsBuffer"] = None,
+        timeline_context: Optional[Callable[[], dict]] = None,
     ):
         """
         Args:
@@ -101,6 +108,67 @@ class RealtimeFeedbackObserver(BaseObserver):
         self._ws_sender = ws_sender
         self._logs_buffer = logs_buffer
         self._frames_seen: Set[str] = set()
+        self._timeline_context = timeline_context
+        self._audio_bytes = {}
+        self._generated_chars = 0
+        self._ends_question = False
+
+    def _record_stage(self, data: FramePushed):
+        """Record stage boundaries only. Transport timing is not a handset receipt."""
+        frame = data.frame
+        context_id = getattr(frame, "context_id", None)
+        fields = {}
+        if isinstance(frame, LLMFullResponseStartFrame):
+            self._generated_chars = 0
+            self._ends_question = False
+        elif isinstance(frame, LLMTextFrame):
+            self._generated_chars += len(frame.text)
+            if frame.text.strip():
+                self._ends_question = frame.text.rstrip().endswith(("?", "？"))
+            return
+        elif isinstance(frame, LLMFullResponseEndFrame):
+            fields.update(
+                chars=self._generated_chars, ends_question=self._ends_question
+            )
+        elif isinstance(frame, TTSAudioRawFrame):
+            previous = self._audio_bytes.get(context_id, 0)
+            self._audio_bytes[context_id] = previous + len(frame.audio)
+            if previous:
+                return
+            fields["sample_rate"] = frame.sample_rate
+        elif isinstance(frame, TTSStoppedFrame):
+            fields["pcm_bytes"] = self._audio_bytes.pop(context_id, 0)
+        elif isinstance(frame, (TTSSpeakFrame, TTSTextFrame)):
+            fields.update(
+                chars=len(frame.text),
+                ends_question=frame.text.rstrip().endswith(("?", "？")),
+            )
+        elif isinstance(frame, (InterruptionFrame, CancelFrame)):
+            self._audio_bytes.clear()
+        elif not isinstance(
+            frame,
+            (
+                InterimTranscriptionFrame,
+                TranscriptionFrame,
+                TTSStartedFrame,
+                BotStartedSpeakingFrame,
+                BotStoppedSpeakingFrame,
+                EndFrame,
+            ),
+        ):
+            return
+        logger.info(
+            "voice_stage {}",
+            {
+                **self._timeline_context(),
+                **fields,
+                "stage": type(frame).__name__,
+                "clock_ns": data.timestamp,
+                "frame": frame.id,
+                "tts": context_id,
+                "processor": data.source.id,
+            },
+        )
 
     async def cleanup(self):
         """Clean up resources. Must be called when the observer is no longer needed."""
@@ -138,6 +206,8 @@ class RealtimeFeedbackObserver(BaseObserver):
             return
 
         self._frames_seen.add(frame.id)
+        if self._timeline_context:
+            self._record_stage(data)
 
         logger.trace(f"{self} Received Frame: {frame} Direction: {frame_direction}")
 

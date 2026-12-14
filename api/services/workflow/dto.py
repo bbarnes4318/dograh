@@ -1022,6 +1022,7 @@ class EdgeDataDTO(BaseModel):
     label: str = Field(..., min_length=1)
     condition: str = Field(..., min_length=1)
     transition_speech: Optional[str] = None
+    transition_response: Literal["auto", "wait", "generate"] = "auto"
     transition_speech_type: Optional[str] = None  # 'text' or 'audio'
     transition_speech_recording_id: Optional[str] = None
     # Off by default. When on, a Play Audio tool in the source node waits for

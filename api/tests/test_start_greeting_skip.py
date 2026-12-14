@@ -130,3 +130,30 @@ async def test_caller_turn_after_greeting_queued_is_ignored(workflow):
     # late turn was an ordinary interruption, not a pre-greeting hello.
     assert engine._caller_spoke_before_opening is False
     assert task.queue_frame.await_count == 1
+
+
+@pytest.mark.parametrize("content", ["", None, "  "])
+async def test_empty_vad_turn_restores_one_greeting(workflow, content):
+    engine, task, _ = _engine(workflow)
+    engine._current_node = workflow.nodes[workflow.start_node_id]
+    engine.mark_caller_turn_started()
+    assert await _open(engine, workflow) == "none"
+    await engine.resolve_opening_turn(content)
+    await engine.resolve_opening_turn(content)
+    assert await _open(engine, workflow) == "none"
+    task.queue_frame.assert_awaited_once()
+
+
+async def test_real_hello_suppresses_static_opening(workflow):
+    engine, task, _ = _engine(workflow)
+    engine.mark_caller_turn_started()
+    await engine.resolve_opening_turn("Hello?")
+    assert await _open(engine, workflow) == "none"
+    task.queue_frame.assert_not_awaited()
+
+
+async def test_disconnected_before_greeting(workflow):
+    engine, task, _ = _engine(workflow)
+    engine._call_disposed = True
+    assert await _open(engine, workflow) == "none"
+    task.queue_frame.assert_not_awaited()

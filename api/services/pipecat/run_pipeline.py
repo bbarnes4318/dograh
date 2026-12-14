@@ -1129,6 +1129,11 @@ async def _run_pipeline_impl(
         engine.mark_caller_turn_started()
         await user_idle_handler.reset()
 
+    if not is_realtime:
+        @user_context_aggregator.event_handler("on_user_turn_stopped")
+        async def resolve_opening_turn(aggregator, strategy, message):
+            await engine.resolve_opening_turn(message.content)
+
     # Hold caller speech that the aggregator would drop while muted (a
     # no-interrupt node, a transition line, a running tool call) and replay it
     # once they're unmuted. Realtime pipelines have no STT stage above the
@@ -1367,6 +1372,12 @@ async def _run_pipeline_impl(
 
     # Add real-time feedback observer (always logs to buffer, streams to WS if available)
     feedback_observer = RealtimeFeedbackObserver(
+        timeline_context=lambda: {
+            "run": workflow_run_id,
+            "revision": getattr(workflow_run, "definition_id", None),
+            "node": getattr(engine._current_node, "id", None),
+            "turn": engine._turn_key(),
+        },
         ws_sender=ws_sender,
         logs_buffer=in_memory_logs_buffer,
     )

@@ -32,6 +32,7 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
     const [transitionSpeech, setTransitionSpeech] = useState(data?.transition_speech ?? '');
     const [transitionSpeechType, setTransitionSpeechType] = useState<'text' | 'audio'>(data?.transition_speech_type ?? 'text');
     const [transitionSpeechRecordingId, setTransitionSpeechRecordingId] = useState(data?.transition_speech_recording_id ?? '');
+    const [responseMode, setResponseMode] = useState<NonNullable<FlowEdgeData['transition_response']>>(data?.transition_response ?? 'auto');
     const [transitionOnPlaybackComplete, setTransitionOnPlaybackComplete] = useState(data?.transition_on_playback_complete ?? false);
 
     // Update form state when data changes (e.g., from undo/redo)
@@ -42,6 +43,7 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
             setTransitionSpeech(data?.transition_speech ?? '');
             setTransitionSpeechType(data?.transition_speech_type ?? 'text');
             setTransitionSpeechRecordingId(data?.transition_speech_recording_id ?? '');
+            setResponseMode(data?.transition_response ?? 'auto');
             setTransitionOnPlaybackComplete(data?.transition_on_playback_complete ?? false);
         }
     }, [data, open]);
@@ -53,10 +55,11 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
             transition_speech: transitionSpeechType === 'text' ? (transitionSpeech || undefined) : undefined,
             transition_speech_type: transitionSpeechType,
             transition_speech_recording_id: transitionSpeechType === 'audio' ? (transitionSpeechRecordingId || undefined) : undefined,
+            transition_response: responseMode,
             transition_on_playback_complete: transitionOnPlaybackComplete || undefined,
         });
         onOpenChange(false);
-    }, [condition, label, transitionSpeech, transitionSpeechType, transitionSpeechRecordingId, transitionOnPlaybackComplete, onSave, onOpenChange]);
+    }, [condition, label, transitionSpeech, transitionSpeechType, transitionSpeechRecordingId, responseMode, transitionOnPlaybackComplete, onSave, onOpenChange]);
 
     // Handle Cmd+S / Ctrl+S keyboard shortcut to save
     useEffect(() => {
@@ -116,7 +119,7 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
                         <Label>Transition Speech</Label>
                         <Label className="text-xs text-muted-foreground">
                             Optional text or audio the assistant will play right before transitioning to the node.
-                            This will not be attached in Conversation Context. Use this as simple filler to reduce latency.
+                            When the agent waits, the text stays in the conversation history.
                         </Label>
                         <TextOrAudioInput
                             type={transitionSpeechType}
@@ -135,6 +138,24 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
                             </>
                         </TextOrAudioInput>
                     </div>
+                    <div className="grid gap-2">
+                        <Label htmlFor="transition-response">After entering the next node</Label>
+                        <select
+                            id="transition-response"
+                            className="h-9 rounded-md border bg-background px-3 text-sm"
+                            value={responseMode}
+                            disabled={readOnly}
+                            onChange={(e) => setResponseMode(e.target.value as typeof responseMode)}
+                        >
+                            <option value="auto">Automatic</option>
+                            <option value="wait">Wait for the caller</option>
+                            <option value="generate">Generate a response</option>
+                        </select>
+                        <p className="text-xs text-muted-foreground">
+                            Automatic waits after text ending in a question mark. Choose Wait for recorded questions.
+                            End nodes still end the call.
+                        </p>
+                    </div>
                     <div className="flex items-start gap-2">
                         <Checkbox
                             id="transition-on-playback-complete"
@@ -144,7 +165,7 @@ const EdgeDetailsDialog = ({ open, onOpenChange, data, onSave }: EdgeDetailsDial
                         <div className="grid gap-1">
                             <Label htmlFor="transition-on-playback-complete">Take this pathway when audio playback finishes</Label>
                             <Label className="text-xs text-muted-foreground">
-                                When a Play Audio tool in the source node finishes, move to the next node and have the agent speak right away, without waiting for the caller.
+                                When a Play Audio tool in the source node finishes, move to the next node using the response setting above.
                             </Label>
                         </div>
                     </div>
