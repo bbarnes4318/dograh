@@ -239,3 +239,40 @@ async def test_fixed_question_respects_destination_interruption_policy(allow):
     assert await engine.should_mute_user(BotStartedSpeakingFrame()) is not allow
     assert not await engine.should_mute_user(BotStoppedSpeakingFrame())
     assert not engine.is_transition_in_progress()
+
+
+@pytest.mark.parametrize(
+    "text,route,blocked",
+    [
+        ("A few more details would be great.", "stop___hostile end_dnc", True),
+        ("I'm not interested in buying calls, but I am interested in paying per app.",
+         "declined", True),
+        ("No thanks.", "end_dnc", True),
+        ("No thanks.", "declined", False),
+        ("I already buy calls.", "end_dnc", True),
+        ("I'm interested but do not call again.", "end_dnc", False),
+        ("Stop calling me.", "end_dnc", False),
+        ("Quiero más detalles.", "end_dnc", True),
+        ("No me llamen.", "end_dnc", False),
+        ("What if I said stop calling?", "end_dnc", True),
+        ("Hello?", "hostile", True),
+    ],
+)
+def test_terminal_evidence(text, route, blocked):
+    assert unsupported_terminal([{"role": "user", "content": text}], route) is blocked
+
+
+def test_terminal_evidence_requires_user_speech():
+    assert unsupported_terminal(
+        [{"role": "assistant", "content": "Do not call."}], "end_dnc"
+    )
+
+
+async def test_playback_transition_cannot_bypass_terminal_evidence():
+    engine, edge, params = setup_turn(end=True)
+    engine.resume_conversation_output = lambda: None
+    engine.workflow.nodes["next"].name = "Do Not Call / Hostile"
+    await engine.transition_after_playback(edge, params)
+    engine.set_node.assert_not_awaited()
+    engine.end_call_with_reason.assert_not_awaited()
+    assert params.result_callback.call_args.args[0]["reason"] == "continue_conversation"
