@@ -436,7 +436,7 @@ class PipecatEngine:
                 )
                 if source.id != edge.source or not self._can_transition(turn):
                     return await reject("stale_or_competing")
-                route = f"{edge.label} {getattr(edge, 'condition', '')} {target.name} {transition_speech or ''}"
+                route = f"{edge.label} {target.id} {target.name} {transition_speech or ''}"
                 if target.is_end and unsupported_terminal(self.context.messages, route):
                     return await reject(
                         "continue_conversation", retry=self._retry_rejected_terminal()
@@ -465,6 +465,14 @@ class PipecatEngine:
                 if edge and not self._still_current(source, turn):
                     self._transition_in_progress = False
                     return await reject("superseded")
+
+                if edge and target.is_end and unsupported_terminal(
+                    self.context.messages, route
+                ):
+                    self._transition_in_progress = False
+                    return await reject(
+                        "continue_conversation", retry=self._retry_rejected_terminal()
+                    )
 
                 # Queue transition speech/audio before switching nodes
                 speech_type = transition_speech_type or "text"
@@ -1230,15 +1238,21 @@ class PipecatEngine:
         source = self._current_node
         turn = self._turn_key()
 
-        async def ignore():
+        async def ignore(reason="superseded", retry=False):
             self.resume_conversation_output()
             await function_call_params.result_callback(
-                {"status": "ignored", "reason": "superseded"},
-                properties=FunctionCallResultProperties(run_llm=False),
+                {"status": "ignored", "reason": reason},
+                properties=FunctionCallResultProperties(run_llm=retry),
             )
 
         if source.id != edge.source or not self._can_transition(turn):
             return await ignore()
+        target = self.workflow.nodes[edge.target]
+        route = f"{edge.label} {target.id} {target.name}"
+        if target.is_end and unsupported_terminal(self.context.messages, route):
+            return await ignore(
+                "continue_conversation", self._retry_rejected_terminal()
+            )
         self._transition_busy = True
         self._transition_in_progress = True
         try:
@@ -1246,6 +1260,11 @@ class PipecatEngine:
             if not self._still_current(source, turn):
                 self._transition_in_progress = False
                 return await ignore()
+            if target.is_end and unsupported_terminal(self.context.messages, route):
+                self._transition_in_progress = False
+                return await ignore(
+                    "continue_conversation", self._retry_rejected_terminal()
+                )
             await self.set_node(edge.target)
             self._committed_turn = (getattr(source, "id", None), turn)
             destination = self._current_node
