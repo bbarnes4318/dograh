@@ -39,8 +39,14 @@ RUN --mount=type=bind,source=pipecat,target=/tmp/pipecat,rw \
     --mount=type=cache,target=/root/.cache/uv \
     uv pip install '/tmp/pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,webrtc,speechmatics,openrouter,camb,mcp,inworld,smallest,inception]' \
  && uv pip uninstall opencv-python \
- && uv pip install opencv-python-headless \
- && python -c "import nltk; nltk.download('punkt_tab', download_dir='/opt/venv/nltk_data', quiet=True, raise_on_error=True); nltk.sent_tokenize('First sentence. Final question?')"
+ && uv pip install opencv-python-headless
+
+# Pin the tokenizer payload. A failed runtime download can discard text at
+# sentence boundaries, and NLTK's downloader may reject proxied builds.
+ADD --checksum=sha256:e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106 \
+    https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/tokenizers/punkt_tab.zip /tmp/punkt_tab.zip
+RUN python -m zipfile -e /tmp/punkt_tab.zip /opt/venv/nltk_data/tokenizers \
+ && python -c "import nltk; nltk.sent_tokenize('First sentence. Final question?')"
 
 # Strip cache files, test/example dirs, and type stubs from the venv
 RUN find /opt/venv -type f -name '*.pyc' -delete && \

@@ -27,7 +27,6 @@ from api.enums import ToolCategory, WorkflowRunMode
 from api.services.pipecat.audio_file_cache import convert_audio_file
 from api.services.pipecat.audio_playback import play_audio, play_audio_loop
 from api.services.pipecat.output_gate import REASON_MEDIA_PLAYBACK
-from api.services.workflow.turn_guard import unsupported_terminal
 from api.services.sms.fractel import (
     FracTelConfigError,
     FracTelError,
@@ -53,6 +52,7 @@ from api.services.workflow.tools.transfer_resolver import (
     TransferResolutionError,
     resolve_transfer_config,
 )
+from api.services.workflow.turn_guard import unsupported_terminal
 from api.utils.template_renderer import render_template
 from api.utils.url_security import validate_user_configured_service_url
 
