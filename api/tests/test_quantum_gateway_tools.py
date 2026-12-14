@@ -41,3 +41,11 @@ def test_agent_intelligence_tools_accept_no_model_supplied_scope():
     definitions = {name: (props, required) for name, _, props, required in tool_definitions()}
     assert definitions["get_my_workday"] == ({}, [])
     assert definitions["get_recovery_opportunities"] == ({}, [])
+
+
+def test_model_guidance_for_analysis_and_corrections():
+    descriptions = {name: description for name, description, *_ in tool_definitions()}
+    performance = descriptions["get_agent_performance"]
+    assert "last7Days" in performance and "denominator" in performance
+    assert "get_workflow_status" in descriptions["revise_workflow"]
+    assert "resolve_schedule" in descriptions["revise_workflow"]
