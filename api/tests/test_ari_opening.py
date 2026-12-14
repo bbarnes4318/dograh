@@ -81,3 +81,41 @@ async def test_pipeline_error_policy(fatal):
         )
         await asyncio.sleep(0)
     assert engine.end_call_with_reason.await_count == int(fatal)
+
+
+async def test_pipeline_finalization_is_claimed_before_first_await():
+    handlers = {}
+    task = Mock()
+    task.event_handler.side_effect = lambda name: (
+        lambda fn: handlers.setdefault(name, fn)
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def drain_observers():
+        entered.set()
+        await release.wait()
+        raise RuntimeError("fixture stops before external persistence")
+
+    task.wait_for_observers = AsyncMock(side_effect=drain_observers)
+    register_event_handlers(
+        task,
+        Mock(),
+        1003,
+        Mock(),
+        Mock(),
+        Mock(),
+        Mock(),
+        Mock(),
+        audio_config=SimpleNamespace(pipeline_sample_rate=8000),
+    )
+    first = asyncio.create_task(handlers["on_pipeline_finished"](task, Mock()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        await asyncio.wait_for(
+            handlers["on_pipeline_finished"](task, Mock()), timeout=1
+        )
+        task.wait_for_observers.assert_awaited_once()
+    finally:
+        release.set()
+        with pytest.raises(RuntimeError, match="fixture stops"):
+            await first
