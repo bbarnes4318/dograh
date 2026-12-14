@@ -79,6 +79,7 @@ export type FlowEdgeData = {
     condition: string;
     label: string;
     transition_speech?: string;
+    transition_response?: 'auto' | 'wait' | 'generate';
     transition_speech_type?: 'text' | 'audio';
     transition_speech_recording_id?: string;
     transition_on_playback_complete?: boolean;

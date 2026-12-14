@@ -5,6 +5,7 @@ Uses ARI REST API to originate calls into a Stasis application.
 The ARI WebSocket event listener runs as a separate process (ari_manager.py).
 """
 
+import asyncio
 import json
 import os
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -255,6 +256,50 @@ class ARIProvider(TelephonyProvider):
             "extra": data,
         }
 
+    async def _wait_for_media(self, run_id, organization_id, run, timeout=5.0):
+        """External media can connect before its StasisStart bridge task runs."""
+        started = asyncio.get_running_loop().time()
+        initial = run.gathered_context or {}
+        caller = initial.get("call_id")
+        external = initial.get("ext_channel_id")
+        if not caller or not external:
+            raise RuntimeError("ARI media missing caller or external channel")
+        async with (
+            asyncio.timeout(timeout),
+            aiohttp.ClientSession(auth=self._get_auth()) as session,
+        ):
+            while run:
+                ctx = run.gathered_context or {}
+                if (
+                    ctx.get("call_id") != caller
+                    or ctx.get("ext_channel_id") != external
+                ):
+                    raise RuntimeError("ARI media channel changed during startup")
+                bridge = ctx.get("bridge_id")
+                if bridge:
+                    async with session.get(
+                        f"{self.base_url}/bridges/{bridge}"
+                    ) as response:
+                        response.raise_for_status()
+                        members = (await response.json()).get("channels") or []
+                    if caller in members and external in members:
+                        async with session.get(
+                            f"{self.base_url}/channels/{caller}"
+                        ) as response:
+                            response.raise_for_status()
+                            if (await response.json()).get("state") == "Up":
+                                elapsed = asyncio.get_running_loop().time() - started
+                                logger.info(
+                                    f"ARI media ready run={run_id} wait_ms={elapsed * 1000:.0f}"
+                                )
+                                return caller
+                await asyncio.sleep(0.1)
+                if not bridge:
+                    run = await db_client.get_workflow_run(
+                        run_id, organization_id=organization_id
+                    )
+        raise RuntimeError("ARI run disappeared during startup")
+
     async def handle_websocket(
         self,
         websocket: "WebSocket",
@@ -274,9 +319,18 @@ class ARIProvider(TelephonyProvider):
         workflow_run = await db_client.get_workflow_run(
             workflow_run_id, organization_id=organization_id
         )
-        channel_id = ""
-        if workflow_run and workflow_run.gathered_context:
-            channel_id = workflow_run.gathered_context.get("call_id", "")
+        if not workflow_run:
+            raise RuntimeError("ARI run unavailable")
+        try:
+            channel_id = await self._wait_for_media(
+                workflow_run_id, organization_id, workflow_run
+            )
+        except (TimeoutError, RuntimeError, aiohttp.ClientError) as exc:
+            logger.error(
+                f"ARI media unavailable run={workflow_run_id} cause={type(exc).__name__}"
+            )
+            await websocket.close(code=1011, reason="ARI media unavailable")
+            return
 
         logger.info(
             f"[ARI] Starting pipeline for workflow_run {workflow_run_id}, channel={channel_id}"

@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlparse, urlunparse
 
@@ -35,6 +36,7 @@ from api.services.voice_routing.blocked_voices import (
     is_blocked_fish_voice,
 )
 from api.utils.url_security import validate_user_configured_service_url
+from pipecat.frames.frames import InterruptionFrame
 from pipecat.services.assemblyai.stt import AssemblyAISTTSettings
 from pipecat.services.aws.llm import AWSBedrockLLMService, AWSBedrockLLMSettings
 from pipecat.services.azure.llm import AzureLLMService, AzureLLMSettings
@@ -199,6 +201,9 @@ class DograhGoogleVertexLLMService(GoogleVertexLLMService):
     adapter_class = DograhGeminiJSONSchemaAdapter
 
 
+_inception_request = ContextVar("inception_request", default=None)
+
+
 class DograhInceptionLLMService(InceptionLLMService):
     """Inception Mercury with a structured-output guard.
 
@@ -214,6 +219,63 @@ class DograhInceptionLLMService(InceptionLLMService):
     (streaming ``_process_context`` and one-shot ``run_inference`` both build
     their params here), and only ever runs for Inception.
     """
+
+    _request_serial = 0
+    _active_request = None
+
+    async def process_frame(self, frame, direction):
+        if isinstance(frame, InterruptionFrame):
+            # BotStoppedSpeaking also fires on interruption. It must never
+            # release the previous response's deferred transition batch.
+            self._active_request = None
+            self._pending_node_transition_function_calls = []
+            logger.info(
+                f"inception interrupted service={self.id} generation={self._request_serial}"
+            )
+        await super().process_frame(frame, direction)
+
+    async def _process_context(self, context):
+        self._request_serial += 1
+        request = (self.id, self._request_serial)
+        self._active_request = request
+        token = _inception_request.set(request)
+        logger.info(f"inception request={request} messages={len(context.messages)}")
+        try:
+            await super()._process_context(context)
+        finally:
+            _inception_request.reset(token)
+            logger.info(f"inception finished request={request}")
+
+    async def get_chat_completions(self, context):
+        request = _inception_request.get()
+        stream = await super().get_chat_completions(context)
+
+        async def chunks():
+            try:
+                async for chunk in stream:
+                    if request != self._active_request:
+                        logger.info(f"inception stale request={request}")
+                        return
+                    for choice in chunk.choices or ():
+                        if choice.finish_reason:
+                            logger.info(
+                                f"inception request={request} finish={choice.finish_reason}"
+                            )
+                    yield chunk
+            finally:
+                await stream.close()
+
+        return chunks()
+
+    async def _push_llm_text(self, text):
+        if _inception_request.get() == self._active_request:
+            await super()._push_llm_text(text)
+
+    async def _run_or_defer_function_calls(self, function_calls, *, text_generated):
+        if _inception_request.get() == self._active_request:
+            await super()._run_or_defer_function_calls(
+                function_calls, text_generated=text_generated
+            )
 
     def build_chat_completion_params(self, params_from_context) -> dict:
         params = super().build_chat_completion_params(params_from_context)

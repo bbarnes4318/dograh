@@ -501,8 +501,8 @@ class TestTransitionSpeech:
             num_text_steps=2,
         )
 
-        # Pipeline completes: 1st gen on StartNode, 2nd gen on EndNode
-        assert llm.get_current_step() == 2
+        # Fixed closing speech is the entire response.
+        assert llm.get_current_step() == 1
 
         # Verify TTSSpeakFrame was queued with the transition speech text
         tts_speak_frames = [f for f in queued_frames if isinstance(f, TTSSpeakFrame)]
@@ -539,7 +539,7 @@ class TestTransitionSpeech:
         )
 
         # Pipeline completes
-        assert llm.get_current_step() == 2
+        assert llm.get_current_step() == 1
 
         # Verify fetch was called with the correct recording ID
         mock_fetch.assert_called_once_with(recording_pk=int(AUDIO_TRANSITION_ID))
@@ -694,3 +694,65 @@ class TestPlayConfigMessage:
 
         assert result is False
         assert len(mock_engine._queued_frames) == 0
+
+
+async def test_interested_recipient_survives_bad_end_tool(text_workflow):
+    """Replay an incorrect model selection through the actual Pipecat aggregators."""
+    from pipecat.frames.frames import EndFrame
+
+    follow_up = (
+        "Pricing is pay per submitted application. "
+        "How many applications do you submit each month?"
+    )
+    context = LLMContext()
+    context.add_message(
+        {"role": "assistant", "content": "Would you like additional details?"}
+    )
+    context.add_message(
+        {"role": "user", "content": "A few more details would be great."}
+    )
+    llm = MockLLMService(
+        mock_steps=[
+            MockLLMService.create_function_call_chunks(
+                function_name="end_call", arguments={}, tool_call_id="bad_decline"
+            ),
+            MockLLMService.create_text_chunks(follow_up),
+        ],
+        chunk_delay=0.001,
+    )
+    transport = MockTransport(params=TransportParams(audio_out_enabled=True))
+    engine = PipecatEngine(
+        llm=llm, context=context, workflow=text_workflow, call_context_vars={}
+    )
+    tts = MockTTSService(mock_audio_duration_ms=40, frame_delay=0)
+    task = PipelineWorker(
+        Pipeline(
+            [
+                llm,
+                tts,
+                transport.output(),
+                LLMContextAggregatorPair(context).assistant(),
+            ]
+        ),
+        params=PipelineParams(),
+        enable_rtvi=False,
+    )
+    engine.set_task(task)
+
+    async def drive():
+        await asyncio.sleep(0.01)
+        await engine.initialize()
+        await engine.set_node(text_workflow.start_node_id)
+        await llm.queue_frame(LLMContextFrame(context))
+        for _ in range(300):
+            if any(m.get("content") == follow_up for m in context.messages):
+                break
+            await asyncio.sleep(0.01)
+        await task.queue_frame(EndFrame())
+
+    await asyncio.wait_for(asyncio.gather(run_pipeline_worker(task), drive()), 10)
+    assert engine._current_node.id == text_workflow.start_node_id
+    assert not engine._call_disposed
+    assert llm.get_current_step() == 2
+    assert context.messages[-1]["content"] == follow_up
+    assert " ".join(t.strip() for t in tts.received_texts) == follow_up
