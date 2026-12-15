@@ -211,7 +211,7 @@ class CustomToolManager:
 
     @property
     def quantum_internal(self) -> bool:
-        return self._engine._call_context_vars.get('quantum_internal_session') is True
+        return self._engine._call_context_vars.get("quantum_internal_session") is True
 
     async def get_tool_schemas(
         self,
@@ -231,7 +231,13 @@ class CustomToolManager:
         """
         if self.quantum_internal:
             from api.services.workflow.quantum_gateway_tools import tool_definitions
-            return [get_function_schema(name, description, properties=properties, required=required) for name, description, properties, required in tool_definitions()]
+
+            return [
+                get_function_schema(
+                    name, description, properties=properties, required=required
+                )
+                for name, description, properties, required in tool_definitions()
+            ]
         organization_id = await self.get_organization_id()
         if not organization_id:
             logger.warning("Cannot fetch custom tools: organization_id not available")
@@ -316,14 +322,27 @@ class CustomToolManager:
                 Empty dict or entry with [] suppresses all tools for that uuid.
         """
         if self.quantum_internal:
-            from api.services.workflow.quantum_gateway_tools import tool_definitions, invoke_quantum_tool
+            from api.services.workflow.quantum_gateway_tools import (
+                invoke_quantum_tool,
+                tool_definitions,
+            )
+
             def make_handler(tool_name):
                 async def handler(params: FunctionCallParams):
-                    result = await invoke_quantum_tool(self._engine, await self.get_organization_id(), tool_name, params.arguments or {})
+                    result = await invoke_quantum_tool(
+                        self._engine,
+                        await self.get_organization_id(),
+                        tool_name,
+                        params.arguments or {},
+                    )
                     await params.result_callback(result)
+
                 return handler
+
             for name, _, _, _ in tool_definitions():
-                self._engine.llm.register_function(name, make_handler(name), timeout_secs=15.0)
+                self._engine.llm.register_function(
+                    name, make_handler(name), timeout_secs=15.0
+                )
             return
         organization_id = await self.get_organization_id()
         if not organization_id:
@@ -846,7 +865,9 @@ class CustomToolManager:
                     {"status": "ignored", "reason": "stale_or_competing"},
                     properties=properties,
                 )
-            if unsupported_terminal(getattr(engine.context, "messages", None), "end call"):
+            if unsupported_terminal(
+                getattr(engine.context, "messages", None), "end call"
+            ):
                 return await function_call_params.result_callback(
                     {"status": "ignored", "reason": "continue_conversation"},
                     properties=FunctionCallResultProperties(

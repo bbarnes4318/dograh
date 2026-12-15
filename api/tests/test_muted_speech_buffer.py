@@ -276,7 +276,9 @@ class TestMutedSpeechBuffer:
 
         assert _appended(down) == []
 
-    async def test_replays_fresh_speech_when_older_speech_has_expired(self, monkeypatch):
+    async def test_replays_fresh_speech_when_older_speech_has_expired(
+        self, monkeypatch
+    ):
         now = 100.0
         monkeypatch.setattr(
             muted_speech_buffer, "time", SimpleNamespace(monotonic=lambda: now)

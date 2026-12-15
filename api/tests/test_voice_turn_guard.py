@@ -245,8 +245,11 @@ async def test_fixed_question_respects_destination_interruption_policy(allow):
     "text,route,blocked",
     [
         ("A few more details would be great.", "stop___hostile end_dnc", True),
-        ("I'm not interested in buying calls, but I am interested in paying per app.",
-         "declined", True),
+        (
+            "I'm not interested in buying calls, but I am interested in paying per app.",
+            "declined",
+            True,
+        ),
         ("No thanks.", "end_dnc", True),
         ("No thanks.", "declined", False),
         ("I already buy calls.", "end_dnc", True),

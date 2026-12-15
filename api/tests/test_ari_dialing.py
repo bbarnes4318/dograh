@@ -298,7 +298,9 @@ def test_provider_uses_dialing_module():
     with open(path, encoding="utf-8") as handle:
         source = handle.read()
     assert re.search(r"outbound_endpoint\(\s*to_number, from_number", source)
-    assert re.search(r"outbound_caller_id\(\s*from_number, carrier=self.outbound_carrier", source)
+    assert re.search(
+        r"outbound_caller_id\(\s*from_number, carrier=self.outbound_carrier", source
+    )
     assert "transfer_endpoint(destination)" in source
 
 
@@ -359,13 +361,16 @@ class TestTransferDestinationPolicy:
 class TestSIPSmartOutbound:
     @pytest.mark.parametrize("number", ["8655550100", "18655550100", "+18655550100"])
     def test_e164(self, monkeypatch, number):
-        _apply(monkeypatch, {
-            "ARI_PJSIP_DEFAULT_TRUNK": "fractel",
-            "ARI_DIAL_PREFIX": "1234",
-            "ARI_DIAL_FORMAT": "nanp10",
-            "ARI_FRACTEL_TECH_PREFIX": "6125#",
-            "ARI_CALLER_TRUNKS": "sipsmart/nanp11:+18655550101",
-        })
+        _apply(
+            monkeypatch,
+            {
+                "ARI_PJSIP_DEFAULT_TRUNK": "fractel",
+                "ARI_DIAL_PREFIX": "1234",
+                "ARI_DIAL_FORMAT": "nanp10",
+                "ARI_FRACTEL_TECH_PREFIX": "6125#",
+                "ARI_CALLER_TRUNKS": "sipsmart/nanp11:+18655550101",
+            },
+        )
         assert outbound_endpoint(number, "8655550101", "sipsmart") == (
             "PJSIP/+18655550100@sipsmart"
         )
@@ -378,7 +383,9 @@ class TestSIPSmartOutbound:
             "PJSIP/6125#18655550100@fractel"
         )
 
-    @pytest.mark.parametrize("destination", ["1001", "PJSIP/1001@other", "1001@other", "+442079460000"])
+    @pytest.mark.parametrize(
+        "destination", ["1001", "PJSIP/1001@other", "1001@other", "+442079460000"]
+    )
     def test_rejects_unsupported_destination(self, destination):
         with pytest.raises(ValueError, match="SIPSmart requires"):
             outbound_endpoint(destination, "+18655550101", "sipsmart")
@@ -399,12 +406,15 @@ class TestSIPSmartOutbound:
     def test_config_and_ui(self):
         from api.services.telephony.providers.ari import SPEC
         from api.services.telephony.providers.ari.config import (
-            ARIConfigurationRequest, ARIConfigurationResponse,
+            ARIConfigurationRequest,
+            ARIConfigurationResponse,
         )
 
         config = ARIConfigurationRequest(
-            ari_endpoint="http://asterisk:8088", app_name="dograh",
-            app_password="test", outbound_carrier="sipsmart",
+            ari_endpoint="http://asterisk:8088",
+            app_name="dograh",
+            app_password="test",
+            outbound_carrier="sipsmart",
         )
         assert SPEC.config_loader(config.model_dump())["outbound_carrier"] == "sipsmart"
         response = ARIConfigurationResponse(**config.model_dump())

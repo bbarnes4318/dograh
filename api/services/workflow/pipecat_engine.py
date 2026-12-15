@@ -436,7 +436,9 @@ class PipecatEngine:
                 )
                 if source.id != edge.source or not self._can_transition(turn):
                     return await reject("stale_or_competing")
-                route = f"{edge.label} {target.id} {target.name} {transition_speech or ''}"
+                route = (
+                    f"{edge.label} {target.id} {target.name} {transition_speech or ''}"
+                )
                 if target.is_end and unsupported_terminal(self.context.messages, route):
                     return await reject(
                         "continue_conversation", retry=self._retry_rejected_terminal()
@@ -466,8 +468,10 @@ class PipecatEngine:
                     self._transition_in_progress = False
                     return await reject("superseded")
 
-                if edge and target.is_end and unsupported_terminal(
-                    self.context.messages, route
+                if (
+                    edge
+                    and target.is_end
+                    and unsupported_terminal(self.context.messages, route)
                 ):
                     self._transition_in_progress = False
                     return await reject(
@@ -851,7 +855,10 @@ class PipecatEngine:
                 )
 
         # Register custom tool handlers for this node
-        if self._custom_tool_manager and (node.tool_uuids or (self._custom_tool_manager.quantum_internal is True and not node.is_end)):
+        if self._custom_tool_manager and (
+            node.tool_uuids
+            or (self._custom_tool_manager.quantum_internal is True and not node.is_end)
+        ):
             await self._custom_tool_manager.register_handlers(
                 node.tool_uuids,
                 mcp_tool_filters=getattr(node, "mcp_tool_filters", None),
@@ -1101,7 +1108,9 @@ class PipecatEngine:
             return
 
         self._call_disposed = True
-        logger.info(f"terminal run={self._workflow_run_id} turn={self._turn_key()} reason={reason} abort={abort_immediately}")
+        logger.info(
+            f"terminal run={self._workflow_run_id} turn={self._turn_key()} reason={reason} abort={abort_immediately}"
+        )
 
         # Mute the pipeline
         self._mute_pipeline = True

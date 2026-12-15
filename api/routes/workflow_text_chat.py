@@ -12,8 +12,12 @@ from api.db import db_client
 from api.db.models import UserModel, WorkflowRunTextSessionModel
 from api.enums import WorkflowRunMode
 from api.services.auth.depends import get_user_with_selected_organization
+from api.services.embed_server_sessions import (
+    QUANTUM_INTERNAL_MARKER,
+    SERVER_BOUND_MARKER,
+    configured_quantum_workflow,
+)
 from api.services.quota_service import authorize_workflow_run_start
-from api.services.embed_server_sessions import configured_quantum_workflow, QUANTUM_INTERNAL_MARKER, SERVER_BOUND_MARKER
 from api.services.workflow.quantum_gateway_tools import gateway_request
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
 from api.services.workflow.text_chat_session_service import (
@@ -136,7 +140,10 @@ async def _load_text_session_or_404(
             status_code=400, detail="Workflow run is not a text chat session"
         )
     context = text_session.workflow_run.initial_context or {}
-    if not internal and (configured_quantum_workflow(workflow_id) or context.get(QUANTUM_INTERNAL_MARKER) is True):
+    if not internal and (
+        configured_quantum_workflow(workflow_id)
+        or context.get(QUANTUM_INTERNAL_MARKER) is True
+    ):
         raise HTTPException(status_code=404, detail="Text chat session not found")
     return text_session
 
@@ -172,8 +179,13 @@ async def create_text_chat_session(
     request: CreateTextChatSessionRequest,
     user: UserModel = Depends(get_user_with_selected_organization),
 ) -> WorkflowRunTextSessionResponse:
-    if configured_quantum_workflow(workflow_id) or (request.initial_context or {}).get(QUANTUM_INTERNAL_MARKER) is True:
-        raise HTTPException(status_code=403, detail="Internal workflow requires delegated session")
+    if (
+        configured_quantum_workflow(workflow_id)
+        or (request.initial_context or {}).get(QUANTUM_INTERNAL_MARKER) is True
+    ):
+        raise HTTPException(
+            status_code=403, detail="Internal workflow requires delegated session"
+        )
     session_name = request.name or f"WR-TEXT-{uuid4().hex[:6].upper()}"
     try:
         workflow = await db_client.get_workflow(
@@ -324,7 +336,9 @@ class QuantumTextMessageRequest(BaseModel):
     expected_revision: int = Field(ge=0)
 
 
-def _assert_quantum_text_caller(request: Request, workflow_id: int, user: UserModel) -> None:
+def _assert_quantum_text_caller(
+    request: Request, workflow_id: int, user: UserModel
+) -> None:
     secret = os.environ.get("QUANTUM_DOGRAH_GATEWAY_SECRET", "")
     supplied = request.headers.get("x-quantum-service", "")
     if (
@@ -332,14 +346,18 @@ def _assert_quantum_text_caller(request: Request, workflow_id: int, user: UserMo
         or len(secret) < 32
         or not hmac.compare_digest(secret.encode(), supplied.encode())
         or not configured_quantum_workflow(workflow_id)
-        or str(user.selected_organization_id) != os.environ.get("QUANTUM_INTERNAL_ORGANIZATION_ID")
+        or str(user.selected_organization_id)
+        != os.environ.get("QUANTUM_INTERNAL_ORGANIZATION_ID")
     ):
         raise HTTPException(status_code=403, detail="Internal text session unavailable")
 
 
 async def _require_quantum_text_delegation(run, user: UserModel) -> None:
     context = run.initial_context or {}
-    if context.get(QUANTUM_INTERNAL_MARKER) is not True or context.get(_QUANTUM_TEXT_MARKER) is not True:
+    if (
+        context.get(QUANTUM_INTERNAL_MARKER) is not True
+        or context.get(_QUANTUM_TEXT_MARKER) is not True
+    ):
         raise HTTPException(status_code=403, detail="Internal text session unavailable")
     try:
         session_id = str(UUID(context["quantum_session_id"]))
@@ -348,9 +366,15 @@ async def _require_quantum_text_delegation(run, user: UserModel) -> None:
             raise ValueError("expired")
     except (ValueError, TypeError, KeyError, AttributeError):
         raise HTTPException(status_code=403, detail="Internal text session unavailable")
-    result = await gateway_request(session_id, user.selected_organization_id, run.id, "session_check", {})
+    result = await gateway_request(
+        session_id, user.selected_organization_id, run.id, "session_check", {}
+    )
     data = result.get("data") or {}
-    if result.get("status") != "ok" or data.get("active") is not True or data.get("sessionId") != session_id:
+    if (
+        result.get("status") != "ok"
+        or data.get("active") is not True
+        or data.get("sessionId") != session_id
+    ):
         raise HTTPException(status_code=403, detail="Internal text authorization ended")
 
 
@@ -364,20 +388,29 @@ async def reserve_quantum_text_session(
     _assert_quantum_text_caller(request, workflow_id, user)
     if body.origin != os.environ.get("QUANTUM_INTERNAL_BROWSER_ORIGIN"):
         raise HTTPException(status_code=403, detail="Internal text origin unavailable")
-    workflow = await db_client.get_workflow(workflow_id, organization_id=user.selected_organization_id)
+    workflow = await db_client.get_workflow(
+        workflow_id, organization_id=user.selected_organization_id
+    )
     if not workflow:
         raise HTTPException(status_code=404, detail="Internal workflow unavailable")
-    tokens = await db_client.get_embed_tokens_by_workflow(workflow_id, user.selected_organization_id, active_only=True)
+    tokens = await db_client.get_embed_tokens_by_workflow(
+        workflow_id, user.selected_organization_id, active_only=True
+    )
     token = tokens[0] if tokens else None
     settings = (token.settings or {}) if token else {}
     from api.routes.public_embed import validate_origin
+
     if (
-        not token or settings.get("serverSessionsOnly") is not True
-        or settings.get("quantumInternal") is not True or not token.allowed_domains
+        not token
+        or settings.get("serverSessionsOnly") is not True
+        or settings.get("quantumInternal") is not True
+        or not token.allowed_domains
         or not validate_origin(body.origin, token.allowed_domains)
         or (token.expires_at and token.expires_at <= datetime.now(UTC))
     ):
-        raise HTTPException(status_code=403, detail="Dedicated internal workflow required")
+        raise HTTPException(
+            status_code=403, detail="Dedicated internal workflow required"
+        )
     run_inputs = await prepare_workflow_run_inputs(db_client, workflow)
     expiry = datetime.now(UTC) + timedelta(seconds=600)
     run = await db_client.create_workflow_run(
@@ -399,11 +432,18 @@ async def reserve_quantum_text_session(
     set_current_run_id(run.id)
     await _ensure_text_chat_quota(user, workflow_id, run.id)
     session = await db_client.ensure_workflow_run_text_session(
-        run.id, session_data=default_text_chat_session_data(), checkpoint=default_text_chat_checkpoint()
+        run.id,
+        session_data=default_text_chat_session_data(),
+        checkpoint=default_text_chat_checkpoint(),
     )
     # No LLM turn until NetEnroll has bound the exact run to its Redis delegation.
-    return {"run_id": run.id, "workflow_id": workflow_id, "organization_id": user.selected_organization_id,
-            "revision": session.revision, "expires_at": expiry.isoformat()}
+    return {
+        "run_id": run.id,
+        "workflow_id": workflow_id,
+        "organization_id": user.selected_organization_id,
+        "revision": session.revision,
+        "expires_at": expiry.isoformat(),
+    }
 
 
 @router.post("/{workflow_id}/quantum-text/sessions/{run_id}/messages")
@@ -418,14 +458,20 @@ async def append_quantum_text_message(
     session = await _load_text_session_or_404(workflow_id, run_id, user, internal=True)
     await _require_quantum_text_delegation(session.workflow_run, user)
     if session.workflow_run.is_completed or not body.text.strip():
-        raise HTTPException(status_code=409, detail="Conversation ended or message empty")
+        raise HTTPException(
+            status_code=409, detail="Conversation ended or message empty"
+        )
     state = normalize_text_chat_session_data(session.session_data)
     if state.get("status") != "idle" or session.revision != body.expected_revision:
-        raise HTTPException(status_code=409, detail="Conversation turn is pending or changed")
+        raise HTTPException(
+            status_code=409, detail="Conversation turn is pending or changed"
+        )
     await _ensure_text_chat_quota(user, workflow_id, run_id)
     try:
         session = await append_text_chat_user_message(
-            run_id=run_id, text_session=session, user_text=body.text.strip(),
+            run_id=run_id,
+            text_session=session,
+            user_text=body.text.strip(),
             expected_revision=body.expected_revision,
         )
         updated = await execute_pending_text_chat_turn(
@@ -434,8 +480,17 @@ async def append_quantum_text_message(
     except TextChatSessionRevisionConflictError:
         raise HTTPException(status_code=409, detail="Conversation changed")
     except (TextChatSessionExecutionError, TextChatPendingTurnLostError):
-        raise HTTPException(status_code=503, detail="Conversation turn unavailable; check the reviewed operations before retrying")
+        raise HTTPException(
+            status_code=503,
+            detail="Conversation turn unavailable; check the reviewed operations before retrying",
+        )
     await _require_quantum_text_delegation(updated.workflow_run, user)
     turns = normalize_text_chat_session_data(updated.session_data)["turns"]
-    assistant = (turns[-1].get("assistant_message") or {}).get("text") if turns else None
-    return {"run_id": run_id, "revision": updated.revision, "assistant": assistant or ""}
+    assistant = (
+        (turns[-1].get("assistant_message") or {}).get("text") if turns else None
+    )
+    return {
+        "run_id": run_id,
+        "revision": updated.revision,
+        "assistant": assistant or "",
+    }

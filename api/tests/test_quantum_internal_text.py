@@ -12,7 +12,9 @@ def test_internal_text_requires_exact_service_authority(monkeypatch):
     monkeypatch.setenv("QUANTUM_INTERNAL_ORGANIZATION_ID", "5")
     monkeypatch.setenv("QUANTUM_DOGRAH_GATEWAY_SECRET", "x" * 40)
     user = SimpleNamespace(selected_organization_id=5)
-    request = SimpleNamespace(headers={"x-api-key": "key", "x-quantum-service": "x" * 40})
+    request = SimpleNamespace(
+        headers={"x-api-key": "key", "x-quantum-service": "x" * 40}
+    )
     chat._assert_quantum_text_caller(request, 42, user)
     for invalid_request, workflow, actor in [
         (SimpleNamespace(headers={"x-api-key": "key"}), 42, user),
@@ -31,20 +33,32 @@ async def test_internal_text_requires_current_bound_delegation(monkeypatch):
     from uuid import uuid4
 
     session_id = str(uuid4())
-    run = SimpleNamespace(id=11, initial_context={
-        "quantum_internal_session": True,
-        "quantum_internal_text": True,
-        "quantum_session_id": session_id,
-        "quantum_text_expires_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
-    })
+    run = SimpleNamespace(
+        id=11,
+        initial_context={
+            "quantum_internal_session": True,
+            "quantum_internal_text": True,
+            "quantum_session_id": session_id,
+            "quantum_text_expires_at": (
+                datetime.now(UTC) + timedelta(minutes=5)
+            ).isoformat(),
+        },
+    )
     user = SimpleNamespace(selected_organization_id=5)
-    gateway = AsyncMock(return_value={"status": "ok", "data": {"active": True, "sessionId": session_id}})
+    gateway = AsyncMock(
+        return_value={"status": "ok", "data": {"active": True, "sessionId": session_id}}
+    )
     monkeypatch.setattr(chat, "gateway_request", gateway)
     await chat._require_quantum_text_delegation(run, user)
     gateway.assert_awaited_once_with(session_id, 5, 11, "session_check", {})
-    gateway.return_value = {"status": "ok", "data": {"active": True, "sessionId": str(uuid4())}}
+    gateway.return_value = {
+        "status": "ok",
+        "data": {"active": True, "sessionId": str(uuid4())},
+    }
     with pytest.raises(HTTPException):
         await chat._require_quantum_text_delegation(run, user)
-    run.initial_context["quantum_text_expires_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    run.initial_context["quantum_text_expires_at"] = (
+        datetime.now(UTC) - timedelta(seconds=1)
+    ).isoformat()
     with pytest.raises(HTTPException):
         await chat._require_quantum_text_delegation(run, user)

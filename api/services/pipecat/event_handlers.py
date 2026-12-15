@@ -245,7 +245,9 @@ def register_event_handlers(
         # EndFrame, cancellation and disconnect can race. Claim finalization
         # before the first await so one pipeline cannot upload and enqueue twice.
         if ready_state["finalization_started"]:
-            logger.info(f"Duplicate pipeline finalization ignored run={workflow_run_id}")
+            logger.info(
+                f"Duplicate pipeline finalization ignored run={workflow_run_id}"
+            )
             return
         ready_state["finalization_started"] = True
         logger.debug("In on_pipeline_finished callback handler")
