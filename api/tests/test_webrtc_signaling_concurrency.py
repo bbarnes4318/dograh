@@ -173,7 +173,9 @@ async def test_signaling_websocket_accepts_matching_workflow_and_run(monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("configured, context", [(True, {}), (False, {"quantum_internal_session": True})])
+@pytest.mark.parametrize(
+    "configured, context", [(True, {}), (False, {"quantum_internal_session": True})]
+)
 async def test_signaling_websocket_rejects_internal_quantum_run(
     monkeypatch, configured, context
 ):
