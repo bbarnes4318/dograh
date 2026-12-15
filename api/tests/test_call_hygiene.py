@@ -707,3 +707,22 @@ async def test_tts_scrub_keeps_fish_phoneme_tags():
     assert await build_tts_text_filter().filter(text) == (
         "Say <|phoneme_start|>t ah m ey t ow<|phoneme_end|> please"
     )
+
+
+async def test_interrupt_disarms_closing_timer(engine):
+    from pipecat.frames.frames import InterruptionFrame
+
+    guard = _turn_guard(engine)
+    await _generation(guard, "Take care.")
+    assert guard.is_armed
+    await guard.process_frame(InterruptionFrame(), DOWN)
+    assert not guard.is_armed
+    await guard.process_frame(BotStoppedSpeakingFrame(), UP)
+    await asyncio.sleep(0.05)
+    engine.end_call_with_reason.assert_not_called()
+
+
+async def test_wait_announcement_never_submitted_as_standalone_sentence():
+    text = "I'll wait for your response before moving forward."
+    assert not (await build_tts_text_filter().filter(text)).strip()
+    assert not matches_closing_line("Understood. Sorry to bother you.")

@@ -26,6 +26,7 @@ from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
 from api.utils.transcript import generate_searchable_transcript
 from pipecat.frames.frames import (
+    ErrorFrame,
     Frame,
 )
 from pipecat.pipeline.worker import PipelineWorker
@@ -103,6 +104,7 @@ def register_event_handlers(
         "pipeline_started": False,
         "client_connected": False,
         "initial_response_triggered": False,
+        "finalization_started": False,
     }
 
     async def maybe_trigger_initial_response():
@@ -164,11 +166,15 @@ def register_event_handlers(
             # Set the start node now (after pre-call fetch data is merged)
             # so that render_template() has the complete _call_context_vars.
             await engine.set_node(engine.workflow.start_node_id)
-            await engine.queue_node_opening(
+            if engine.is_call_disposed():
+                return
+            opening = await engine.queue_node_opening(
                 node_id=engine.workflow.start_node_id,
                 previous_node_id=None,
                 generate_if_no_greeting=True,
             )
+
+            logger.info(f"opening run={workflow_run_id} action={opening}")
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport, _participant):
@@ -200,7 +206,13 @@ def register_event_handlers(
 
     @task.event_handler("on_pipeline_error")
     async def on_pipeline_error(_task: PipelineWorker, frame: Frame):
-        logger.warning(f"Pipeline error for workflow run {workflow_run_id}: {frame}")
+        logger.warning(
+            f"pipeline error run={workflow_run_id} fatal={getattr(frame, 'fatal', True)} "
+            f"source={type(getattr(frame, 'processor', None)).__name__} "
+            f"exception={type(getattr(frame, 'exception', None)).__name__}"
+        )
+        if isinstance(frame, ErrorFrame) and not frame.fatal:
+            return
         try:
             workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
             if workflow_run and workflow_run.campaign_id:
@@ -230,6 +242,12 @@ def register_event_handlers(
         task: PipelineWorker,
         _frame: Frame,
     ):
+        # EndFrame, cancellation and disconnect can race. Claim finalization
+        # before the first await so one pipeline cannot upload and enqueue twice.
+        if ready_state["finalization_started"]:
+            logger.info(f"Duplicate pipeline finalization ignored run={workflow_run_id}")
+            return
+        ready_state["finalization_started"] = True
         logger.debug("In on_pipeline_finished callback handler")
 
         # Turn and feedback observers run on independent queues. Drain them

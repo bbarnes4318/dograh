@@ -28,6 +28,7 @@ from api.services.pipecat.output_gate import (
 )
 from api.services.pipecat.thinking_cue import ThinkingCue
 from api.services.sms.recipient import snapshot_call_parties
+from api.services.workflow.turn_guard import WAIT_ANNOUNCEMENT, unsupported_terminal
 from api.services.workflow.workflow_graph import Edge, Node, WorkflowGraph
 
 if TYPE_CHECKING:
@@ -82,6 +83,8 @@ def _clean_transition_message(value: object) -> Optional[str]:
     if not isinstance(value, str):
         return None
     text = value.strip()
+    if re.fullmatch(WAIT_ANNOUNCEMENT, text, re.I):
+        return None
     if not text:
         return None
     if len(text) > MAX_TRANSITION_MESSAGE_CHARS:
@@ -198,10 +201,15 @@ class PipecatEngine:
         # the static greeting would only make the agent introduce itself twice.
         self._caller_spoke_before_opening: bool = False
         self._opening_queued: bool = False
+        self._opening_deferred = False
 
         # Number of LLM generations started so far. Lets observers tell whether
         # a context append actually led to a generation.
         self._generation_count: int = 0
+        self._caller_turn = 0
+        self._transition_busy = False
+        self._committed_turn = None
+        self._last_rejected_turn = None
 
         # Controls whether user input should be muted
         self._mute_pipeline: bool = False
@@ -370,6 +378,29 @@ class PipecatEngine:
 
         return render_template(prompt, self._call_context_vars)
 
+    def _turn_key(self):
+        return getattr(self, "_caller_turn", 0), getattr(self, "_generation_count", 0)
+
+    def _retry_rejected_terminal(self):
+        # A model that repeats the same invalid selection must not spin.
+        retry = getattr(self, "_last_rejected_turn", None) != self._caller_turn
+        self._last_rejected_turn = self._caller_turn
+        return retry
+
+    def _can_transition(self, turn):
+        return (
+            not self._call_disposed
+            and not self._transition_busy
+            and self._committed_turn != (self._current_node.id, turn)
+        )
+
+    def _still_current(self, source, turn):
+        return (
+            not self._call_disposed
+            and self._current_node is source
+            and self._turn_key() == turn
+        )
+
     async def _create_transition_func(
         self,
         name: str,
@@ -377,15 +408,51 @@ class PipecatEngine:
         transition_speech: Optional[str] = None,
         transition_speech_type: Optional[str] = None,
         transition_speech_recording_id: Optional[str] = None,
+        edge: Optional[Edge] = None,
     ):
         async def transition_func(function_call_params: FunctionCallParams) -> None:
             """Inner function that handles the node change tool calls"""
-            logger.info(f"LLM Function Call EXECUTED: {name}")
-            logger.info(
-                f"Function: {name} -> transitioning to node: {transition_to_node}"
-            )
-            logger.info(f"Arguments: {function_call_params.arguments}")
+            source = self._current_node
+            turn = self._turn_key()
+            target = self.workflow.nodes[transition_to_node] if edge else None
+            wait = False
+            fixed_queued = False
+            mode = "auto"
 
+            async def reject(reason: str, retry: bool = False):
+                logger.info(
+                    f"transition rejected run={self._workflow_run_id} turn={turn} reason={reason} tool={name}"
+                )
+                await function_call_params.result_callback(
+                    {"status": "ignored", "reason": reason},
+                    properties=FunctionCallResultProperties(run_llm=retry),
+                )
+
+            if edge:
+                logger.info(
+                    f"transition run={self._workflow_run_id} turn={turn} "
+                    f"edge={edge.id} source={edge.source} target={edge.target} "
+                    f"candidates={[e.id for e in source.out_edges]}"
+                )
+                if source.id != edge.source or not self._can_transition(turn):
+                    return await reject("stale_or_competing")
+                route = f"{edge.label} {target.id} {target.name} {transition_speech or ''}"
+                if target.is_end and unsupported_terminal(self.context.messages, route):
+                    return await reject(
+                        "continue_conversation", retry=self._retry_rejected_terminal()
+                    )
+                mode = edge.data.transition_response
+                wait = not target.is_end and (
+                    mode == "wait"
+                    or (
+                        mode == "auto"
+                        and transition_speech_type != "audio"
+                        and (transition_speech or "").rstrip().endswith(("?", "？"))
+                    )
+                )
+
+            interruptible = wait and getattr(target, "allow_interrupt", False)
+            self._transition_busy = True
             # Held until the generation this transition queues actually starts,
             # so anything else adding to the context meanwhile (e.g. replayed
             # muted speech) rides that generation instead of racing it.
@@ -394,6 +461,18 @@ class PipecatEngine:
             try:
                 # Perform variable extraction before transitioning to new node
                 await self._perform_variable_extraction_if_needed(self._current_node)
+
+                if edge and not self._still_current(source, turn):
+                    self._transition_in_progress = False
+                    return await reject("superseded")
+
+                if edge and target.is_end and unsupported_terminal(
+                    self.context.messages, route
+                ):
+                    self._transition_in_progress = False
+                    return await reject(
+                        "continue_conversation", retry=self._retry_rejected_terminal()
+                    )
 
                 # Queue transition speech/audio before switching nodes
                 speech_type = transition_speech_type or "text"
@@ -405,11 +484,17 @@ class PipecatEngine:
                     logger.info(
                         f"Playing transition audio: {transition_speech_recording_id}"
                     )
-                    self._queued_speech_mute_state = "waiting"
                     result = await self._fetch_recording_audio(
                         recording_pk=int(transition_speech_recording_id)
                     )
+                    if edge and not self._still_current(source, turn):
+                        self._transition_in_progress = False
+                        return await reject("superseded")
                     if result:
+                        fixed_queued = True
+                        self._queued_speech_mute_state = (
+                            "idle" if interruptible else "waiting"
+                        )
                         await play_audio(
                             result.audio,
                             sample_rate=self._audio_config.pipeline_sample_rate
@@ -424,12 +509,15 @@ class PipecatEngine:
                             f"Failed to fetch transition audio {transition_speech_recording_id}"
                         )
                 elif transition_speech:
-                    logger.info(f"Playing transition speech: {transition_speech}")
-                    self._queued_speech_mute_state = "waiting"
+                    fixed_queued = True
+                    logger.info(f"Queueing fixed speech turn={turn}")
+                    self._queued_speech_mute_state = (
+                        "idle" if interruptible else "waiting"
+                    )
                     await self.task.queue_frame(
                         TTSSpeakFrame(
                             transition_speech,
-                            append_to_context=False,
+                            append_to_context=wait,
                             persist_to_logs=True,
                         )
                     )
@@ -443,8 +531,10 @@ class PipecatEngine:
                         )
                     )
                     if model_message:
-                        logger.info(f"Playing model transition line: {model_message}")
-                        self._queued_speech_mute_state = "waiting"
+                        logger.info(f"Queueing model transition line turn={turn}")
+                        self._queued_speech_mute_state = (
+                            "idle" if interruptible else "waiting"
+                        )
                         await self.task.queue_frame(
                             TTSSpeakFrame(
                                 model_message,
@@ -456,7 +546,17 @@ class PipecatEngine:
                 # Set context for the new node, so that when the function call result
                 # frame is received by LLMContextAggregator and an LLM generation
                 # is done, we have updated context and functions
+                if edge and not self._still_current(source, turn):
+                    self._transition_in_progress = False
+                    return await reject("superseded")
                 await self.set_node(transition_to_node)
+                self._committed_turn = (getattr(source, "id", None), turn)
+                logger.info(
+                    f"transition committed run={getattr(self, '_workflow_run_id', None)} turn={turn} target={transition_to_node} wait={wait}"
+                )
+                destination = self._current_node
+                if wait:
+                    self._transition_in_progress = False
 
                 async def on_context_updated() -> None:
                     """
@@ -464,19 +564,7 @@ class PipecatEngine:
                     This way, when we do set_node from within this function, and go for LLM completion with updated
                     system prompts, the context is updated with function call result.
                     """
-                    # FIXME: There is a potential race condition, when we generate LLM Completion from UserContextAggregator
-                    # with FunctionCallResultFrame and we call end_call_with_reason where we queue EndFrame or CancelFrame.
-                    # If EndFrame reaches the LLM Processor before the ContextFrame, we might never run generation which
-                    # might be intended
-
-                    # Queue EndFrame if we just transitioned to EndNode
-                    if self._current_node.is_end:
-                        # No generation follows an end node, and
-                        # generation-started is the only other thing that
-                        # clears this flag — leaving it set would make the
-                        # muted-speech buffer replay with run_llm=False for
-                        # the rest of the call, so the caller's last words are
-                        # appended and never answered. Clear it here.
+                    if destination.is_end and self._current_node is destination:
                         self._transition_in_progress = False
                         await self.end_call_with_reason(
                             EndTaskReason.USER_QUALIFIED.value
@@ -485,6 +573,10 @@ class PipecatEngine:
                 result = {"status": "done"}
 
                 properties = FunctionCallResultProperties(
+                    run_llm=False
+                    if wait
+                    or (destination.is_end and fixed_queued and mode != "generate")
+                    else None,
                     on_context_updated=on_context_updated,
                 )
 
@@ -495,11 +587,17 @@ class PipecatEngine:
                     result, properties=properties
                 )
 
+            except asyncio.CancelledError:
+                self._transition_in_progress = False
+                raise
             except Exception as e:
                 self._transition_in_progress = False
                 logger.error(f"Error in transition function {name}: {str(e)}")
                 error_result = {"status": "error", "error": str(e)}
                 await function_call_params.result_callback(error_result)
+
+            finally:
+                self._transition_busy = False
 
         return transition_func
 
@@ -510,6 +608,7 @@ class PipecatEngine:
         transition_speech: Optional[str] = None,
         transition_speech_type: Optional[str] = None,
         transition_speech_recording_id: Optional[str] = None,
+        edge: Optional[Edge] = None,
     ):
         logger.debug(
             f"Registering function {name} to transition to node {transition_to_node} with LLM"
@@ -522,6 +621,7 @@ class PipecatEngine:
             transition_speech,
             transition_speech_type,
             transition_speech_recording_id,
+            edge,
         )
 
         # Register function with LLM
@@ -747,6 +847,7 @@ class PipecatEngine:
                     outgoing_edge.transition_speech,
                     outgoing_edge.data.transition_speech_type,
                     outgoing_edge.data.transition_speech_recording_id,
+                    outgoing_edge,
                 )
 
         # Register custom tool handlers for this node
@@ -843,17 +944,17 @@ class PipecatEngine:
 
     async def _handle_start_node(self, node: Node) -> None:
         """Handle start node execution."""
+        # A caller may speak during a configured delay. Install tools and
+        # instructions before allowing that turn to generate a response.
+        await self._setup_llm_context(node)
         # Check if delayed start is enabled
         if node.delayed_start:
-            # Use configured duration or default to 3 seconds
+            # Honor the configured delay after installing the start context.
             delay_duration = node.delayed_start_duration or 2.0
             logger.debug(
                 f"Delayed start enabled - waiting {delay_duration} seconds before speaking"
             )
             await asyncio.sleep(delay_duration)
-
-        # Setup LLM context with prompts and functions.
-        await self._setup_llm_context(node)
 
     def get_node_greeting(self, node_id: str) -> Optional[tuple[str, Optional[str]]]:
         """Return the greeting info for a node, or None if not configured.
@@ -902,9 +1003,11 @@ class PipecatEngine:
         is_start_opening = (
             previous_node_id is None and node_id == self.workflow.start_node_id
         )
+        if is_start_opening and (self._opening_queued or self._call_disposed):
+            return "none"
         if is_start_opening and self._caller_spoke_before_opening:
             logger.info("Caller spoke before greeting; letting the live turn answer")
-            self._opening_queued = True
+            self._opening_deferred = True
             return "none"
 
         result = await self._queue_node_opening(
@@ -998,6 +1101,7 @@ class PipecatEngine:
             return
 
         self._call_disposed = True
+        logger.info(f"terminal run={self._workflow_run_id} turn={self._turn_key()} reason={reason} abort={abort_immediately}")
 
         # Mute the pipeline
         self._mute_pipeline = True
@@ -1129,33 +1233,62 @@ class PipecatEngine:
 
         Same steps as an LLM-chosen transition (extraction, ``set_node``, end
         node handling), but driven by playback completion. The tool result is
-        delivered with ``run_llm=True`` so the target node's assistant turn
-        starts immediately instead of waiting for the caller to speak.
+        delivered with an immediate generation unless the edge requests a wait.
         """
+        source = self._current_node
+        turn = self._turn_key()
+
+        async def ignore(reason="superseded", retry=False):
+            self.resume_conversation_output()
+            await function_call_params.result_callback(
+                {"status": "ignored", "reason": reason},
+                properties=FunctionCallResultProperties(run_llm=retry),
+            )
+
+        if source.id != edge.source or not self._can_transition(turn):
+            return await ignore()
         target = self.workflow.nodes[edge.target]
-        logger.info(
-            f"Playback complete -> taking edge {edge.id} to node "
-            f"'{target.name}' and starting its assistant turn"
-        )
+        route = f"{edge.label} {target.id} {target.name}"
+        if target.is_end and unsupported_terminal(self.context.messages, route):
+            return await ignore(
+                "continue_conversation", self._retry_rejected_terminal()
+            )
+        self._transition_busy = True
         self._transition_in_progress = True
         try:
-            await self._perform_variable_extraction_if_needed(self._current_node)
+            await self._perform_variable_extraction_if_needed(source)
+            if not self._still_current(source, turn):
+                self._transition_in_progress = False
+                return await ignore()
+            if target.is_end and unsupported_terminal(self.context.messages, route):
+                self._transition_in_progress = False
+                return await ignore(
+                    "continue_conversation", self._retry_rejected_terminal()
+                )
             await self.set_node(edge.target)
+            self._committed_turn = (getattr(source, "id", None), turn)
+            destination = self._current_node
+            wait = edge.data.transition_response == "wait" and not destination.is_end
+            if wait:
+                self._transition_in_progress = False
 
             async def on_context_updated() -> None:
-                if self._current_node.is_end:
+                if destination.is_end and self._current_node is destination:
                     self._transition_in_progress = False
                     await self.end_call_with_reason(EndTaskReason.USER_QUALIFIED.value)
 
             await function_call_params.result_callback(
                 {"status": "success", "action": "playback_complete"},
                 properties=FunctionCallResultProperties(
-                    run_llm=True, on_context_updated=on_context_updated
+                    run_llm=not wait, on_context_updated=on_context_updated
                 ),
             )
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             self._transition_in_progress = False
+            self.resume_conversation_output()
             raise
+        finally:
+            self._transition_busy = False
 
     async def should_mute_user(self, frame: "Frame") -> bool:
         """
@@ -1235,12 +1368,34 @@ class PipecatEngine:
             on_spoken=_remember,
         )
 
+    async def resolve_opening_turn(self, content):
+        """Undo suppression when a VAD start produced no caller utterance."""
+        if (
+            self._opening_queued
+            or self._call_disposed
+            or not self._caller_spoke_before_opening
+        ):
+            return
+        if (content or "").strip() or self._generation_count:
+            self._opening_queued = True
+            return
+        self._caller_spoke_before_opening = False
+        if (
+            self._opening_deferred
+            and self._current_node is self.workflow.nodes[self.workflow.start_node_id]
+        ):
+            self._opening_deferred = False
+            await self.queue_node_opening(
+                node_id=self.workflow.start_node_id, generate_if_no_greeting=True
+            )
+
     def mark_caller_turn_started(self) -> None:
         """Record that the caller began a turn.
 
         Only matters until the start-node opening has been queued; a turn that
         starts after the greeting is queued is an ordinary interruption.
         """
+        self._caller_turn = getattr(self, "_caller_turn", 0) + 1
         if not self._opening_queued:
             self._caller_spoke_before_opening = True
 
