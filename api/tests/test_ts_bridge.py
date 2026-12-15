@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import shutil
 from types import NoneType
-from typing import Any, get_args
+from typing import Any, Literal, get_args, get_origin
 
 import pytest
 
@@ -168,6 +168,10 @@ def _sample_node_data(spec: NodeSpec) -> dict[str, Any]:
 
 def _sample_edge_value(field_name: str, annotation: Any) -> Any:
     inner = _strip_optional(annotation)
+    if get_origin(inner) is Literal:
+        values = get_args(inner)
+        default = EdgeDataDTO.model_fields[field_name].default
+        return next((value for value in values if value != default), values[0])
     if inner is str:
         return f"{field_name}_value"
     if inner is bool:
@@ -270,6 +274,16 @@ async def test_generate_preserves_all_edge_dto_fields():
 
     assert result["ok"] is True, result
     assert result["workflow"]["edges"][0]["data"] == edge_data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["auto", "wait", "generate"])
+async def test_round_trip_preserves_transition_response(mode):
+    wf = _minimal_workflow()
+    wf["edges"][0]["data"]["transition_response"] = mode
+    result = await parse_code(await generate_code(wf))
+    assert result["ok"] is True, result
+    assert result["workflow"]["edges"][0]["data"]["transition_response"] == mode
 
 
 # ─── parse_code ──────────────────────────────────────────────────────────
