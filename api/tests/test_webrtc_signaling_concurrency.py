@@ -151,9 +151,10 @@ async def test_signaling_websocket_rejects_run_not_owned_by_workflow():
 
 
 @pytest.mark.asyncio
-async def test_signaling_websocket_accepts_matching_workflow_and_run():
+async def test_signaling_websocket_accepts_matching_workflow_and_run(monkeypatch):
     from api.routes.webrtc_signaling import signaling_websocket
 
+    monkeypatch.delenv("QUANTUM_INTERNAL_WORKFLOW_ID", raising=False)
     ws = _FakeWebSocket()
     user = SimpleNamespace(id=7, selected_organization_id=11)
 
@@ -162,13 +163,41 @@ async def test_signaling_websocket_accepts_matching_workflow_and_run():
         patch("api.routes.webrtc_signaling.signaling_manager") as mock_manager,
     ):
         mock_db.get_workflow_run = AsyncMock(
-            return_value=SimpleNamespace(id=501, workflow_id=33)
+            return_value=SimpleNamespace(id=501, workflow_id=33, initial_context={})
         )
         mock_manager.handle_websocket = AsyncMock()
 
         await signaling_websocket(ws, workflow_id=33, workflow_run_id=501, user=user)
 
     mock_manager.handle_websocket.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured, context", [(True, {}), (False, {"quantum_internal_session": True})])
+async def test_signaling_websocket_rejects_internal_quantum_run(
+    monkeypatch, configured, context
+):
+    from api.routes.webrtc_signaling import signaling_websocket
+
+    monkeypatch.setenv("QUANTUM_INTERNAL_WORKFLOW_ID", "33" if configured else "99")
+    ws = _FakeWebSocket()
+    ws.close = AsyncMock()
+    user = SimpleNamespace(id=7, selected_organization_id=11)
+    with (
+        patch("api.routes.webrtc_signaling.db_client") as mock_db,
+        patch("api.routes.webrtc_signaling.signaling_manager") as mock_manager,
+    ):
+        mock_db.get_workflow_run = AsyncMock(
+            return_value=SimpleNamespace(
+                id=501, workflow_id=33, initial_context=context
+            )
+        )
+        mock_manager.handle_websocket = AsyncMock()
+        await signaling_websocket(ws, workflow_id=33, workflow_run_id=501, user=user)
+
+    ws.close.assert_awaited_once()
+    assert ws.close.await_args.kwargs["code"] == 1008
+    mock_manager.handle_websocket.assert_not_called()
 
 
 class _ConnectedWebSocket:
