@@ -290,6 +290,7 @@ class UserConfigurationValidator:
             ServiceProviders.OPENAI.value,
             ServiceProviders.OPENAI_REALTIME.value,
             ServiceProviders.OPENAI_LIVE.value,
+            ServiceProviders.OPENROUTER.value,
             ServiceProviders.INCEPTION.value,
         ):
             return validator(provider, api_key, service_config)
@@ -407,7 +408,26 @@ class UserConfigurationValidator:
     def _check_sarvam_api_key(self, model: str, api_key: str) -> bool:
         return True
 
-    def _check_openrouter_api_key(self, model: str, api_key: str) -> bool:
+    def _check_openrouter_api_key(
+        self, model: str, api_key: str, service_config: Optional[ServiceConfig] = None
+    ) -> bool:
+        base_url = getattr(service_config, "base_url", None) or "https://openrouter.ai/api/v1"
+        # Never forward credentials to arbitrary proxies during validation.
+        if base_url.rstrip("/") != "https://openrouter.ai/api/v1":
+            return True
+        try:
+            response = httpx.get(
+                "https://openrouter.ai/api/v1/key",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=5.0,
+                follow_redirects=False,
+            )
+        except httpx.RequestError:
+            raise ValueError("Could not reach OpenRouter to validate the API key.") from None
+        if response.status_code in (401, 403):
+            return False
+        if response.status_code != 200:
+            raise ValueError("OpenRouter key validation is temporarily unavailable.")
         return True
 
     def _check_inception_api_key(

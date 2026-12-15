@@ -20,6 +20,7 @@ from api.services.configuration.registry import (
     INCEPTION_DEFAULT_REASONING_EFFORT,
     INCEPTION_MIN_TEMPERATURE,
     INCEPTION_RETIRED_MODELS,
+    OpenRouterLLMConfiguration,
     ServiceProviders,
     inception_reasoning_efforts,
 )
@@ -29,6 +30,7 @@ from api.services.pipecat.gemini_json_schema_adapter import (
 )
 from api.services.pipecat.minimax_tts import MiniMaxOwnedSessionTTSService
 from api.services.pipecat.openai_tts import DograhOpenAITTSService
+from api.services.pipecat.openrouter_options import build_openrouter_options
 from api.services.voice_routing.accent_voices import AUTO_LOCAL_ACCENT
 from api.services.voice_routing.blocked_voices import (
     DEFAULT_FISH_VOICE,
@@ -1212,6 +1214,7 @@ def create_llm_service_from_provider(
     bill_to: str | None = None,
     reasoning_effort: str | None = None,
     enable_prompt_caching: bool = False,
+    openrouter_config: OpenRouterLLMConfiguration | None = None,
 ):
     """Create an LLM service from explicit provider/model/api_key.
 
@@ -1250,11 +1253,20 @@ def create_llm_service_from_provider(
         if base_url:
             _validate_runtime_service_url(base_url, "base_url")
             kwargs["base_url"] = base_url
-        return OpenRouterLLMService(
+        options = build_openrouter_options(model, openrouter_config)
+        service = OpenRouterLLMService(
             api_key=api_key,
-            settings=OpenRouterLLMSettings(model=model, temperature=0.1),
+            settings=OpenRouterLLMSettings(
+                model=model, temperature=0.1, extra=options.extra
+            ),
             **kwargs,
         )
+        if options.timeout_seconds:
+            # Avoid SDK retries multiplying spoken-turn latency.
+            service._client = service._client.with_options(
+                timeout=options.timeout_seconds, max_retries=0
+            )
+        return service
     elif provider == ServiceProviders.INCEPTION.value:
         model = _migrate_retired_inception_model(model)
         base_url = base_url or INCEPTION_DEFAULT_BASE_URL
@@ -1603,6 +1615,7 @@ def create_llm_service(user_config, correlation_id: str | None = None):
         kwargs["base_url"] = user_config.llm.base_url
     elif provider == ServiceProviders.OPENROUTER.value:
         kwargs["base_url"] = user_config.llm.base_url
+        kwargs["openrouter_config"] = user_config.llm
     elif provider == ServiceProviders.INCEPTION.value:
         kwargs["base_url"] = user_config.llm.base_url
         kwargs["reasoning_effort"] = user_config.llm.reasoning_effort
