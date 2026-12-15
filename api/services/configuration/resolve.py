@@ -122,6 +122,8 @@ def resolve_effective_config(
         else:
             # Same provider — merge fields onto existing config
             merged = base.model_copy(update=override)
+            if getattr(base, "provider", None) == "openrouter":
+                merged = type(base).model_validate(merged.model_dump())
             # model_copy skips validators; re-check OpenAI voice selections so
             # an override can't smuggle in an unsupported voice / custom id.
             validate_voice = getattr(merged, "validate_voice_selection", None)

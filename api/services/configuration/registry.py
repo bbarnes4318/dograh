@@ -411,6 +411,7 @@ GROQ_MODELS = [
     "openai/gpt-oss-120b",
 ]
 OPENROUTER_MODELS = [
+    "deepseek/deepseek-v4.1-flash",
     "openai/gpt-4.1",
     "openai/gpt-4.1-mini",
     "anthropic/claude-sonnet-4",
@@ -553,6 +554,59 @@ class OpenRouterLLMConfiguration(BaseLLMConfiguration):
         default="https://openrouter.ai/api/v1",
         description="Override only if proxying OpenRouter through your own gateway.",
     )
+
+    reasoning_mode: Literal["auto", "disabled", "low", "medium", "high"] = Field(
+        default="auto",
+        description="Auto disables reasoning for DeepSeek V4.1 Flash. Enabled modes require tool continuation testing.",
+        json_schema_extra={"advanced": True},
+    )
+    routing_sort: Literal["auto", "latency", "throughput", "price"] = Field(
+        default="auto",
+        description="Auto prioritizes latency for DeepSeek V4.1 Flash.",
+        json_schema_extra={"advanced": True},
+    )
+    provider_order: str = Field(
+        default="",
+        description="Comma-separated preferred OpenRouter provider slugs.",
+        json_schema_extra={"advanced": True},
+    )
+    provider_only: str = Field(
+        default="",
+        description="Comma-separated allowlist of approved provider slugs.",
+        json_schema_extra={"advanced": True},
+    )
+    allow_provider_fallbacks: bool = Field(
+        default=True,
+        description="Allow OpenRouter to retry eligible providers.",
+        json_schema_extra={"advanced": True},
+    )
+    privacy_mode: Literal["auto", "strict", "account"] = Field(
+        default="auto",
+        description="Auto requires zero data retention for DeepSeek V4.1 Flash.",
+        json_schema_extra={"advanced": True},
+    )
+    fallback_models: str = Field(
+        default="",
+        description="Comma-separated explicitly approved fallback model IDs.",
+        json_schema_extra={"advanced": True},
+    )
+    request_timeout_seconds: float = Field(
+        default=0, ge=0, le=120,
+        description="SDK timeout; zero uses 12 seconds for DeepSeek or existing SDK default.",
+        json_schema_extra={"advanced": True},
+    )
+    max_output_tokens: float = Field(
+        default=0, ge=0, le=32768,
+        description="Optional output token limit; zero keeps existing default.",
+        json_schema_extra={"advanced": True},
+    )
+
+    @field_validator("max_output_tokens")
+    @classmethod
+    def validate_output_tokens(cls, value: float) -> float:
+        if not value.is_integer():
+            raise ValueError("Output token limit must be a whole number")
+        return value
 
 
 @register_llm
