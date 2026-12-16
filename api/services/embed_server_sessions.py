@@ -28,10 +28,10 @@ from __future__ import annotations
 import json
 import os
 import secrets
-from uuid import UUID
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
+from uuid import UUID
 
 from api.db import db_client
 from api.enums import WorkflowRunMode, WorkflowRunState
@@ -52,7 +52,10 @@ def configured_quantum_workflow(workflow_id: int) -> bool:
 
 def is_quantum_token(embed_token: Any) -> bool:
     settings = getattr(embed_token, "settings", None) or {}
-    return settings.get("quantumInternal") is True or configured_quantum_workflow(getattr(embed_token, "workflow_id", 0))
+    return settings.get("quantumInternal") is True or configured_quantum_workflow(
+        getattr(embed_token, "workflow_id", 0)
+    )
+
 
 MIN_TTL_SECONDS = 30
 MAX_TTL_SECONDS = 900
@@ -98,7 +101,13 @@ def _validate_context(initial_context: Optional[dict]) -> dict:
     context = dict(initial_context or {})
     if len(json.dumps(context, default=str)) > MAX_CONTEXT_BYTES:
         raise EmbedSessionError("initial_context is too large", 413)
-    for reserved in ("provider", SERVER_BOUND_MARKER, QUANTUM_INTERNAL_MARKER, QUANTUM_CLAIM_MARKER, QUANTUM_CONNECT_BY):
+    for reserved in (
+        "provider",
+        SERVER_BOUND_MARKER,
+        QUANTUM_INTERNAL_MARKER,
+        QUANTUM_CLAIM_MARKER,
+        QUANTUM_CONNECT_BY,
+    ):
         context.pop(reserved, None)
     return context
 
@@ -137,13 +146,28 @@ async def create_server_bound_session(
     embed_token = tokens[0] if tokens else None
     if embed_token is None:
         raise EmbedSessionError("This workflow has no active embed token", 409)
-    dedicated = any(is_quantum_token(token) for token in tokens) or configured_quantum_workflow(workflow_id)
+    dedicated = any(
+        is_quantum_token(token) for token in tokens
+    ) or configured_quantum_workflow(workflow_id)
     if dedicated and not require_quantum_internal:
-        raise EmbedSessionError("Dedicated internal workflow requires internal session", 403)
+        raise EmbedSessionError(
+            "Dedicated internal workflow requires internal session", 403
+        )
     if require_quantum_internal:
         settings = embed_token.settings or {}
-        if not configured_quantum_workflow(workflow_id) or str(organization_id) != os.environ.get("QUANTUM_INTERNAL_ORGANIZATION_ID") or origin != os.environ.get("QUANTUM_INTERNAL_BROWSER_ORIGIN") or settings.get(SERVER_SESSIONS_ONLY) is not True or settings.get("quantumInternal") is not True or not embed_token.allowed_domains or not origin:
-            raise EmbedSessionError("Dedicated internal server-only workflow required", 403)
+        if (
+            not configured_quantum_workflow(workflow_id)
+            or str(organization_id)
+            != os.environ.get("QUANTUM_INTERNAL_ORGANIZATION_ID")
+            or origin != os.environ.get("QUANTUM_INTERNAL_BROWSER_ORIGIN")
+            or settings.get(SERVER_SESSIONS_ONLY) is not True
+            or settings.get("quantumInternal") is not True
+            or not embed_token.allowed_domains
+            or not origin
+        ):
+            raise EmbedSessionError(
+                "Dedicated internal server-only workflow required", 403
+            )
         from api.routes.public_embed import validate_origin
 
         if not validate_origin(origin, embed_token.allowed_domains):
@@ -171,7 +195,16 @@ async def create_server_bound_session(
             **context,
             "provider": WorkflowRunMode.SMALLWEBRTC.value,
             SERVER_BOUND_MARKER: True,
-            **({QUANTUM_INTERNAL_MARKER: True, QUANTUM_CONNECT_BY: (now + timedelta(seconds=min(ttl_seconds, 120))).isoformat()} if require_quantum_internal else {}),
+            **(
+                {
+                    QUANTUM_INTERNAL_MARKER: True,
+                    QUANTUM_CONNECT_BY: (
+                        now + timedelta(seconds=min(ttl_seconds, 120))
+                    ).isoformat(),
+                }
+                if require_quantum_internal
+                else {}
+            ),
         },
         definition_id=run_inputs.definition_id,
     )

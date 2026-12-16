@@ -176,9 +176,7 @@ def outbound_endpoint(
     return _with_trunk(_outbound_number(to_number), trunk)
 
 
-def outbound_caller_id(
-    caller: str | None, carrier: str = "fractel"
-) -> str | None:
+def outbound_caller_id(caller: str | None, carrier: str = "fractel") -> str | None:
     """Caller ID as the chosen trunk expects it written."""
     if carrier == "sipsmart":
         return _sipsmart_e164(caller)

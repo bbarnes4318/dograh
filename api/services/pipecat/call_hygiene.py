@@ -34,6 +34,7 @@ from loguru import logger
 from pydantic import ValidationError
 
 from api.schemas.workflow_configurations import CallHygieneConfiguration
+from api.services.workflow.turn_guard import WAIT_ANNOUNCEMENT, unsupported_terminal
 from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     CancelFrame,
@@ -41,12 +42,14 @@ from pipecat.frames.frames import (
     Frame,
     FunctionCallsStartedFrame,
     InterimTranscriptionFrame,
+    InterruptionFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMMessagesAppendFrame,
     LLMTextFrame,
     TranscriptionFrame,
     TTSSpeakFrame,
+    UserStartedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.utils.enums import EndTaskReason
@@ -132,6 +135,7 @@ CLOSING_LINE_PATTERN = r"\b(take care|have a (good|great|nice|wonderful|blessed)
 END_INTENT_MARKUP_PATTERN = r"end_call|\[\s*end of (conversation|call)\s*\]|the call has been (disconnected|ended)"
 # TTS scrub — order matters, applied in sequence, flags re.I | re.S.
 LLM_MARKUP_PATTERNS = [
+    WAIT_ANNOUNCEMENT,
     r"(?<=>)\s*done\s*(?=</)",
     # Think/tool tokens like <|think_end|>. Fish TTS phoneme tags
     # (<|phoneme_start|>...<|phoneme_end|>) are deliberate markup and must
@@ -526,7 +530,11 @@ class AssistantTurnGuard(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
 
-        if isinstance(frame, (EndFrame, CancelFrame)):
+        if isinstance(
+            frame, (EndFrame, CancelFrame, InterruptionFrame, UserStartedSpeakingFrame)
+        ):
+            self._in_generation = False
+            self._raw_text = ""
             await self._disarm()
         elif direction == FrameDirection.DOWNSTREAM:
             if isinstance(frame, LLMFullResponseStartFrame):
@@ -579,6 +587,12 @@ class AssistantTurnGuard(FrameProcessor):
             reason = "machine_detected"
 
         if reason is None:
+            return
+
+        if reason != "machine_detected" and unsupported_terminal(
+            getattr(self._engine.context, "messages", None), "end call"
+        ):
+            logger.info("Call hygiene suppressed unsupported closing line")
             return
 
         scrubbed = await self._text_filter.filter(raw)

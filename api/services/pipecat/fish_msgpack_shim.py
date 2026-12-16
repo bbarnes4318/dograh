@@ -75,10 +75,8 @@ def _install_ormsgpack_shim() -> str:
 MSGPACK_BACKEND = _install_ormsgpack_shim()
 
 # Import only after the shim is registered.
-from pipecat.services.fish.tts import (  # noqa: E402
-    FishAudioTTSService,
-    FishAudioTTSSettings,
-)
+from pipecat.services.fish.tts import FishAudioTTSService as _FishAudioTTSService  # noqa: E402
+from pipecat.services.fish.tts import FishAudioTTSSettings
 
 __all__ = [
     "FishAudioTTSService",
@@ -86,3 +84,55 @@ __all__ = [
     "MSGPACK_BACKEND",
     "SHIM_MARKER",
 ]
+
+
+class FishAudioTTSService(_FishAudioTTSService):
+    """Keep the entire decoded PCM payload, including sub-1025 byte tails."""
+
+    async def _receive_messages(self):
+        import msgpack
+        from loguru import logger
+
+        from pipecat.frames.frames import TTSAudioRawFrame
+
+        socket = self._get_websocket()
+        async for packet in socket:
+            if socket is not self._websocket:
+                return
+            if not isinstance(packet, bytes):
+                continue
+            try:
+                message = msgpack.unpackb(packet, raw=False)
+                event = message.get("event")
+                if event == "finish":
+                    if message.get("reason") == "error":
+                        await self.push_error(error_msg="Fish Audio synthesis failed")
+                    else:
+                        logger.info(f"fish finish service={self.id}")
+                elif event == "audio":
+                    # MessagePack framing is already removed by unpackb.
+                    audio = message.get("audio")
+                    context_id = self.get_active_audio_context_id()
+                    if not context_id or not isinstance(audio, bytes) or not audio:
+                        continue
+                    await self.append_to_audio_context(
+                        context_id,
+                        TTSAudioRawFrame(
+                            audio, self.sample_rate, 1, context_id=context_id
+                        ),
+                    )
+                    await self.stop_ttfb_metrics()
+            except Exception as exc:
+                await self.push_error(
+                    error_msg="Fish Audio receive error", exception=exc
+                )
+
+    async def run_tts(self, text, context_id):
+        from loguru import logger
+
+        logger.info(
+            f"fish submit service={self.id} tts={context_id} chars={len(text)} "
+            f"ends_question={text.rstrip().endswith(('?', '？'))} rate={self.sample_rate}"
+        )
+        async for frame in super().run_tts(text, context_id):
+            yield frame

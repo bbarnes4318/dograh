@@ -8,6 +8,8 @@ The fake mute state here mirrors the real one: the engine mutes when the bot
 starts speaking on a no-interrupt node and unmutes when it stops.
 """
 
+from types import SimpleNamespace
+
 import pytest
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
@@ -17,10 +19,12 @@ from pipecat.frames.frames import (
     LLMMessagesAppendFrame,
     TranscriptionFrame,
 )
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.tests.utils import SleepFrame, run_test
 from pipecat.utils.time import time_now_iso8601
 
 from api.enums import MuteReason
+from api.services.pipecat import muted_speech_buffer
 from api.services.pipecat.muted_speech_buffer import (
     REPLAY_PREFIX,
     MutedSpeechBufferProcessor,
@@ -272,6 +276,31 @@ class TestMutedSpeechBuffer:
 
         assert _appended(down) == []
 
+    async def test_replays_fresh_speech_when_older_speech_has_expired(
+        self, monkeypatch
+    ):
+        now = 100.0
+        monkeypatch.setattr(
+            muted_speech_buffer, "time", SimpleNamespace(monotonic=lambda: now)
+        )
+        state = _MuteState()
+        processor = _MuteStateProcessor(state, max_buffer_age_seconds=10)
+        state.observe(BotStartedSpeakingFrame())
+        processor._capture(_transcription("old background conversation"))
+
+        now = 109.0
+        processor._capture(_transcription("stop calling me"))
+        now = 111.0
+
+        down, _ = await run_test(
+            processor, frames_to_send=_in_order(BotStoppedSpeakingFrame())
+        )
+
+        assert len(_appended(down)) == 1
+        assert _appended(down)[0].messages[0]["content"] == (
+            f"{REPLAY_PREFIX}stop calling me"
+        )
+
     async def test_discards_buffer_on_terminal_frame(self):
         state = _MuteState()
         processor = _MuteStateProcessor(state)
@@ -369,6 +398,32 @@ class TestReplayGenerationSafetyNet:
                 _transcription("Hello?"),
                 BotStoppedSpeakingFrame(),
                 SleepFrame(0.6),
+            ),
+        )
+
+        assert len(_appended(down)) == 1
+        assert _forced_runs(down) == []
+
+    async def test_generation_during_replay_push_prevents_a_duplicate(self):
+        state, generations = _MuteState(), _Generations()
+
+        class _StartsGenerationDuringPush(_MuteStateProcessor):
+            async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+                if isinstance(frame, LLMMessagesAppendFrame) and frame.messages:
+                    generations.count += 1
+                await super().push_frame(frame, direction)
+
+        down, _ = await run_test(
+            _StartsGenerationDuringPush(
+                state,
+                generation_count=generations,
+                replay_generation_timeout_seconds=0.1,
+            ),
+            frames_to_send=_in_order(
+                BotStartedSpeakingFrame(),
+                _transcription("Please repeat that"),
+                BotStoppedSpeakingFrame(),
+                SleepFrame(0.25),
             ),
         )
 

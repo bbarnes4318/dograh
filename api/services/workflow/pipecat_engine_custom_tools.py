@@ -52,6 +52,7 @@ from api.services.workflow.tools.transfer_resolver import (
     TransferResolutionError,
     resolve_transfer_config,
 )
+from api.services.workflow.turn_guard import unsupported_terminal
 from api.utils.template_renderer import render_template
 from api.utils.url_security import validate_user_configured_service_url
 
@@ -210,7 +211,7 @@ class CustomToolManager:
 
     @property
     def quantum_internal(self) -> bool:
-        return self._engine._call_context_vars.get('quantum_internal_session') is True
+        return self._engine._call_context_vars.get("quantum_internal_session") is True
 
     async def get_tool_schemas(
         self,
@@ -230,7 +231,13 @@ class CustomToolManager:
         """
         if self.quantum_internal:
             from api.services.workflow.quantum_gateway_tools import tool_definitions
-            return [get_function_schema(name, description, properties=properties, required=required) for name, description, properties, required in tool_definitions()]
+
+            return [
+                get_function_schema(
+                    name, description, properties=properties, required=required
+                )
+                for name, description, properties, required in tool_definitions()
+            ]
         organization_id = await self.get_organization_id()
         if not organization_id:
             logger.warning("Cannot fetch custom tools: organization_id not available")
@@ -315,14 +322,27 @@ class CustomToolManager:
                 Empty dict or entry with [] suppresses all tools for that uuid.
         """
         if self.quantum_internal:
-            from api.services.workflow.quantum_gateway_tools import tool_definitions, invoke_quantum_tool
+            from api.services.workflow.quantum_gateway_tools import (
+                invoke_quantum_tool,
+                tool_definitions,
+            )
+
             def make_handler(tool_name):
                 async def handler(params: FunctionCallParams):
-                    result = await invoke_quantum_tool(self._engine, await self.get_organization_id(), tool_name, params.arguments or {})
+                    result = await invoke_quantum_tool(
+                        self._engine,
+                        await self.get_organization_id(),
+                        tool_name,
+                        params.arguments or {},
+                    )
                     await params.result_callback(result)
+
                 return handler
+
             for name, _, _, _ in tool_definitions():
-                self._engine.llm.register_function(name, make_handler(name), timeout_secs=15.0)
+                self._engine.llm.register_function(
+                    name, make_handler(name), timeout_secs=15.0
+                )
             return
         organization_id = await self.get_organization_id()
         if not organization_id:
@@ -672,6 +692,7 @@ class CustomToolManager:
         function_call_params: FunctionCallParams,
     ) -> None:
         """Play the audio to the end, then take ``edge`` with an assistant turn."""
+        turn = self._engine._turn_key()
         source_node_id = self._engine._current_node.id
         # Nothing the model generates may be spoken over the song.
         self._engine.suppress_conversation_output(REASON_MEDIA_PLAYBACK)
@@ -684,17 +705,24 @@ class CustomToolManager:
                 queue_frame=self._engine._transport_output.queue_frame,
             )
             duration = len(audio) / 2 / sample_rate
-            await self._engine.wait_for_playback_complete(duration + 5.0)
-        except Exception:
+            completed = await self._engine.wait_for_playback_complete(duration + 5.0)
+        except (Exception, asyncio.CancelledError):
             self._engine.resume_conversation_output()
             raise
 
         current = self._engine._current_node
-        if current is None or current.id != source_node_id:
+        if (
+            not completed
+            or self._engine._turn_key() != turn
+            or current is None
+            or current.id != source_node_id
+        ):
             # Something else already moved the workflow on; don't move it twice.
             self._engine.resume_conversation_output()
             await function_call_params.result_callback(
-                {"status": "success", "action": "playback_complete"},
+                {"status": "success", "action": "playback_complete"}
+                if completed
+                else {"status": "error", "reason": "playback_timeout"},
                 properties=FunctionCallResultProperties(run_llm=False),
             )
             return
@@ -830,8 +858,24 @@ class CustomToolManager:
         async def end_call_handler(
             function_call_params: FunctionCallParams,
         ) -> None:
+            engine = self._engine
+            turn = engine._turn_key()
+            if not engine._can_transition(turn):
+                return await function_call_params.result_callback(
+                    {"status": "ignored", "reason": "stale_or_competing"},
+                    properties=properties,
+                )
+            if unsupported_terminal(
+                getattr(engine.context, "messages", None), "end call"
+            ):
+                return await function_call_params.result_callback(
+                    {"status": "ignored", "reason": "continue_conversation"},
+                    properties=FunctionCallResultProperties(
+                        run_llm=engine._retry_rejected_terminal()
+                    ),
+                )
             logger.info(f"End Call Tool EXECUTED: {function_name}")
-
+            engine._transition_busy = True
             try:
                 # Get the end call configuration
                 config = tool.definition.get("config", {})
@@ -876,6 +920,9 @@ class CustomToolManager:
                 await self._engine.end_call_with_reason(
                     EndTaskReason.UNEXPECTED_ERROR.value, abort_immediately=True
                 )
+
+            finally:
+                engine._transition_busy = False
 
         return end_call_handler
 

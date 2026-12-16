@@ -26,6 +26,7 @@ outside would fight them.
 
 import asyncio
 import time
+from collections import deque
 from typing import Awaitable, Callable, Optional
 
 from loguru import logger
@@ -112,14 +113,13 @@ class MutedSpeechBufferProcessor(FrameProcessor):
         self._max_buffered_chars = max_buffered_chars
         self._max_buffer_age_seconds = max_buffer_age_seconds
 
-        self._buffered: list[str] = []
-        self._buffered_at: Optional[float] = None
+        self._buffered: deque[tuple[float, str]] = deque()
         self._ended = False
 
     @property
     def buffered_text(self) -> str:
         """The text currently held, joined and trimmed to the cap."""
-        text = " ".join(part for part in self._buffered if part).strip()
+        text = " ".join(text for _, text in self._buffered)
         if len(text) > self._max_buffered_chars:
             # Keep the tail: the last thing said is the most actionable.
             text = text[-self._max_buffered_chars :].lstrip()
@@ -140,8 +140,7 @@ class MutedSpeechBufferProcessor(FrameProcessor):
             and isinstance(frame, TranscriptionFrame)
             and self._should_buffer()
         ):
-            self._capture(frame)
-            if self._on_capture is not None:
+            if self._capture(frame) and self._on_capture is not None:
                 try:
                     await self._on_capture()
                 except Exception as exc:  # bookkeeping must not break the pipeline
@@ -165,25 +164,22 @@ class MutedSpeechBufferProcessor(FrameProcessor):
             logger.warning(f"Muted-speech buffer could not read mute state: {exc}")
             return False
 
-    def _capture(self, frame: TranscriptionFrame) -> None:
+    def _capture(self, frame: TranscriptionFrame) -> bool:
         text = (frame.text or "").strip()
         if not text:
-            return
+            return False
         now = time.monotonic()
-        if self._buffered_at is None:
-            self._buffered_at = now
-        self._buffered.append(text)
-        logger.debug(f"Buffered muted caller speech: {text!r}")
+        self._drop_stale(now)
+        self._buffered.append((now, text))
+        return True
 
     def _discard(self) -> None:
         self._buffered.clear()
-        self._buffered_at = None
 
-    def _is_stale(self) -> bool:
-        return (
-            self._buffered_at is not None
-            and (time.monotonic() - self._buffered_at) > self._max_buffer_age_seconds
-        )
+    def _drop_stale(self, now: float) -> None:
+        cutoff = now - self._max_buffer_age_seconds
+        while self._buffered and self._buffered[0][0] < cutoff:
+            self._buffered.popleft()
 
     async def _maybe_replay(self) -> None:
         if self._ended or not self._buffered:
@@ -195,11 +191,7 @@ class MutedSpeechBufferProcessor(FrameProcessor):
             logger.warning(f"Muted-speech buffer could not read mute state: {exc}")
             return
 
-        if self._is_stale():
-            logger.debug("Dropping stale muted caller speech")
-            self._discard()
-            return
-
+        self._drop_stale(time.monotonic())
         text = self.buffered_text
         self._discard()
         if not text:
@@ -214,7 +206,10 @@ class MutedSpeechBufferProcessor(FrameProcessor):
                     f"Muted-speech buffer could not read engine state: {exc}"
                 )
 
-        logger.info(f"Replaying muted caller speech (run_llm={run_llm}): {text!r}")
+        # Pushing can start a generation before it returns. Sample the count
+        # first so that generation satisfies the watchdog.
+        baseline = self._replay_generation_baseline()
+        logger.info(f"Replaying muted caller speech (run_llm={run_llm})")
         await self.push_frame(
             LLMMessagesAppendFrame(
                 [{"role": "user", "content": f"{REPLAY_PREFIX}{text}"}],
@@ -223,7 +218,7 @@ class MutedSpeechBufferProcessor(FrameProcessor):
             FrameDirection.DOWNSTREAM,
         )
 
-        self._schedule_replay_check()
+        self._schedule_replay_check(baseline)
 
         if self._on_replay is not None:
             try:
@@ -237,15 +232,19 @@ class MutedSpeechBufferProcessor(FrameProcessor):
         if task is not None and not task.done():
             task.cancel()
 
-    def _schedule_replay_check(self) -> None:
-        if self._generation_count is None or self._ended:
-            return
+    def _replay_generation_baseline(self) -> Optional[int]:
+        if self._generation_count is None:
+            return None
         try:
-            baseline = self._generation_count()
+            return self._generation_count()
         except Exception as exc:
             logger.warning(
                 f"Muted-speech buffer could not read generation count: {exc}"
             )
+            return None
+
+    def _schedule_replay_check(self, baseline: Optional[int]) -> None:
+        if baseline is None or self._ended:
             return
         self._cancel_replay_check()
         self._replay_check_task = asyncio.create_task(

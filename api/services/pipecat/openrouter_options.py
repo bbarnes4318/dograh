@@ -15,7 +15,9 @@ class OpenRouterOptions:
 
 
 def _csv(value: str) -> list[str]:
-    return list(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
+    return list(
+        dict.fromkeys(part.strip() for part in value.split(",") if part.strip())
+    )
 
 
 def build_openrouter_options(
@@ -44,9 +46,7 @@ def build_openrouter_options(
         provider["order"] = order
     if only:
         provider["only"] = only
-    if config.privacy_mode == "strict" or (
-        config.privacy_mode == "auto" and deepseek
-    ):
+    if config.privacy_mode == "strict" or (config.privacy_mode == "auto" and deepseek):
         provider.update({"data_collection": "deny", "zdr": True})
     if provider or not config.allow_provider_fallbacks or body:
         provider["allow_fallbacks"] = config.allow_provider_fallbacks
