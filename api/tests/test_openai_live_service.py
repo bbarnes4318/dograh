@@ -642,3 +642,16 @@ async def test_custom_voice_rejection_reports_clear_error_without_substitution()
         assert CUSTOM_VOICE_UNAVAILABLE_MESSAGE in err.error
         # no second session.start with a different voice
         assert len(h.server.of_type("session.start")) == 1
+
+
+async def test_transient_idle_restart_restores_session_once():
+    async with live_session() as h:
+        await h.server._ws.close(code=1012)
+        await settle(lambda: h.server.connections == 2 and h.service._session_started)
+        starts = h.server.of_type("session.start")
+        assert len(starts) == 2
+        assert starts[1]["session"]["delegation"] == starts[0]["session"]["delegation"]
+        assert not any(isinstance(f, ErrorFrame) for f in h.up.frames)
+        await h.server._ws.close(code=1012)
+        await settle(lambda: any(isinstance(f, ErrorFrame) and f.fatal for f in h.up.frames))
+        assert h.server.connections == 2

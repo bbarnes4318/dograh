@@ -223,6 +223,7 @@ class DograhOpenAILiveLLMService(LLMService[OpenAILiveLLMAdapter]):
 
         self._websocket = None
         self._receive_task: asyncio.Task | None = None
+        self._reconnect_used = False
         self._disconnecting = False
 
         self._context: LLMContext | None = None
@@ -503,6 +504,7 @@ class DograhOpenAILiveLLMService(LLMService[OpenAILiveLLMAdapter]):
     async def _close_session(self):
         if not self._websocket or not self._session_started:
             return
+        self._reconnect_used = True  # never restart a closing session
         self._session_closed_event.clear()
         await self.send_client_event(events.SessionCloseEvent())
         try:
@@ -516,9 +518,16 @@ class DograhOpenAILiveLLMService(LLMService[OpenAILiveLLMAdapter]):
         if self._disconnecting or not self._websocket:
             return
         try:
-            await self._websocket.send(json.dumps(message))
+            ws = self._websocket
+            await ws.send(json.dumps(message))
         except Exception as e:  # noqa: BLE001
-            if self._disconnecting or not self._websocket:
+            if self._disconnecting or ws is not self._websocket:
+                return
+            # The receive task owns recovery. Never replay tool calls.
+            if (
+                isinstance(e, ConnectionClosed)
+                and message.get("type") == "session.input_audio.append"
+            ):
                 return
             logger.error(f"{self}: GPT-Live send failed: {type(e).__name__}: {e}")
             await self.push_error(
@@ -538,19 +547,42 @@ class DograhOpenAILiveLLMService(LLMService[OpenAILiveLLMAdapter]):
                 await self._handle_server_event(evt)
         except ConnectionClosed as e:
             if not self._disconnecting:
-                await self._on_unexpected_disconnect(f"connection closed: {e}")
+                # A new session can restore context between turns. It cannot
+                # safely resume a partially executed tool or streamed reply.
+                code = e.rcvd.code if e.rcvd else 1006
+                if (
+                    code in (1006, 1011, 1012, 1013)
+                    and self._session_started
+                    and not self._reconnect_used
+                    and not self._open_function_calls
+                    and not self._deferred_transition_calls
+                    and not self._pending_responses
+                    and not self._assistant_turn.open
+                    and not self._user_turn.open
+                ):
+                    self._reconnect_used = True
+                    self._session_started = self._session_config_sent = False
+                    self._websocket = None
+                    await asyncio.sleep(0.2)
+                    if not self._disconnecting:
+                        await self._connect()
+                        await self._maybe_send_session_config()
+                    return
+                await self._on_unexpected_disconnect(f"connection closed: {e}", e)
             return
         if not self._disconnecting and self._session_started:
             await self._on_unexpected_disconnect("connection ended")
 
-    async def _on_unexpected_disconnect(self, reason: str):
+    async def _on_unexpected_disconnect(self, reason: str, exception=None):
         """Upstream dropped mid-call: stop stale output and fail the call explicitly."""
         logger.error(f"{self}: OpenAI GPT-Live disconnected mid-call ({reason})")
         self._session_started = False
         self._output_gate.record_suppressed()
         await self._close_open_turns()
         await self.push_error(
-            error_msg=f"OpenAI GPT-Live disconnected: {reason}", fatal=True
+            error_msg=f"OpenAI GPT-Live disconnected: {reason}",
+            exception=exception,
+            fatal=True,
         )
 
     # ------------------------------------------------------------------

@@ -63,6 +63,11 @@ if TYPE_CHECKING:
 
 _D = r"(zero|one|two|three|four|five|six|seven|eight|nine)"
 MACHINE_TERMINAL_PATTERNS = [
+    r"\bplease stay online while we connect your call\b",
+    r"\bour office hours are\b",
+    r"\bdial (?:\w+ ){0,6}extension\b",
+    r"\bplease press [0-9]\b",
+    r"\bplease send a text message and (?:i will|ill) get back to you\b",
     r"\bforwarded to (an )?(automated|automatic) voice",
     r"\b(forwarded|transferred) to (a )?voice ?mail\b",
     r"\bvoice messag(e|ing) system\b",
@@ -101,6 +106,7 @@ MACHINE_TERMINAL_PATTERNS = [
     _D + r"( " + _D + r"){6,} (is )?not available\b",
 ]
 SCREENER_PATTERNS = [
+    r"\bcolossus by google\b",
     r"\bplease stay on the line\b",
     r"\bcall assistant\b",
     r"\brecording this call for\b",
