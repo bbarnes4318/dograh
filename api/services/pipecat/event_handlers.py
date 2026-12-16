@@ -25,9 +25,7 @@ from api.services.workflow_run_artifacts import upload_workflow_run_artifacts
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
 from api.utils.transcript import generate_searchable_transcript
-from pipecat.frames.frames import (
-    Frame,
-)
+from pipecat.frames.frames import ErrorFrame, Frame
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.audio.audio_buffer_processor import AudioBufferProcessor
 from pipecat.utils.enums import EndTaskReason
@@ -62,6 +60,31 @@ async def _capture_call_event(
         )
     except Exception:
         logger.exception(f"Background PostHog capture failed for '{event}'")
+
+
+def _pipeline_error_detail(frame: ErrorFrame) -> dict:
+    exc = frame.exception
+    processor = frame.processor
+    # Use the base classes too: provider-specific class names can omit the role.
+    names = [cls.__name__.lower() for cls in type(processor).__mro__]
+    stage = next(
+        (
+            role
+            for role in ("stt", "tts", "llm", "transport")
+            if any(role in name for name in names)
+        ),
+        "unknown",
+    )
+    return {
+        "stage": stage,
+        "processor": type(processor).__name__ if processor is not None else "unknown",
+        "exception_type": type(exc).__name__
+        if exc is not None
+        else type(frame).__name__,
+        "message": str(exc) if exc is not None else frame.error,
+        "error": frame.error,
+        "fatal": frame.fatal,
+    }
 
 
 def register_event_handlers(
@@ -177,20 +200,21 @@ def register_event_handlers(
         ready_state["client_connected"] = True
         await maybe_trigger_initial_response()
 
+    # Pipecat dispatches disconnect, fatal error and finish callbacks on
+    # separate tasks. Finish must snapshot the call after final extraction
+    # and the disposition write, or a late hangup can overwrite that snapshot.
+    teardown_lock = asyncio.Lock()
+    finalizing = False
+
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(_transport, _participant):
-        call_disposed = engine.is_call_disposed()
-
-        logger.debug(
-            f"In on_client_disconnected callback handler. Call disposed: {call_disposed}"
-        )
-
-        # Stop recordings
-        await audio_buffer.stop_recording()
-
-        await engine.end_call_with_reason(
-            EndTaskReason.USER_HANGUP.value, abort_immediately=True
-        )
+        async with teardown_lock:
+            if finalizing:
+                return
+            await audio_buffer.stop_recording()
+            await engine.end_call_with_reason(
+                EndTaskReason.USER_HANGUP.value, abort_immediately=True
+            )
 
     @task.event_handler("on_pipeline_started")
     async def on_pipeline_started(_task: PipelineWorker, _frame: Frame):
@@ -199,8 +223,33 @@ def register_event_handlers(
         await maybe_trigger_initial_response()
 
     @task.event_handler("on_pipeline_error")
-    async def on_pipeline_error(_task: PipelineWorker, frame: Frame):
+    async def on_pipeline_error(_task: PipelineWorker, frame: ErrorFrame):
         logger.warning(f"Pipeline error for workflow run {workflow_run_id}: {frame}")
+        detail = _pipeline_error_detail(frame)
+        # Pipecat WebsocketService reports each failed reconnect as an
+        # ordinary ErrorFrame, including a final exhausted-retries message.
+        terminal = frame.fatal or any(
+            marker in frame.error.lower()
+            for marker in (
+                "failed to reconnect after",
+                "times immediately after connecting",
+            )
+        )
+        if not terminal:
+            engine._gathered_context["last_recoverable_error"] = detail
+            return
+        async with teardown_lock:
+            if finalizing or engine.is_call_disposed():
+                return
+            engine._gathered_context["error_detail"] = detail
+            engine._gathered_context["reason"] = (
+                f"pipeline_error: {detail['processor']}: "
+                f"{detail['exception_type']}: {detail['message']}"
+            )
+            # Claim teardown before analytics I/O can race a transport disconnect.
+            await engine.end_call_with_reason(
+                EndTaskReason.PIPELINE_ERROR.value, abort_immediately=True
+            )
         try:
             workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)
             if workflow_run and workflow_run.campaign_id:
@@ -221,20 +270,21 @@ def register_event_handlers(
         except Exception as e:
             logger.error(f"Error recording circuit breaker failure: {e}", exc_info=True)
 
-        await engine.end_call_with_reason(
-            EndTaskReason.PIPELINE_ERROR.value, abort_immediately=True
-        )
-
     @task.event_handler("on_pipeline_finished")
     async def on_pipeline_finished(
         task: PipelineWorker,
         _frame: Frame,
     ):
+        nonlocal finalizing
         logger.debug("In on_pipeline_finished callback handler")
 
         # Turn and feedback observers run on independent queues. Drain them
         # before finalizing immutable transcripts and taking the DB snapshot.
         await task.wait_for_observers()
+        async with teardown_lock:
+            if finalizing:
+                return
+            finalizing = True
         await transcript_log_coordinator.flush()
 
         workflow_run = await db_client.get_workflow_run_by_id(workflow_run_id)

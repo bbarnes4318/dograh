@@ -162,7 +162,7 @@ async def test_signaling_websocket_accepts_matching_workflow_and_run():
         patch("api.routes.webrtc_signaling.signaling_manager") as mock_manager,
     ):
         mock_db.get_workflow_run = AsyncMock(
-            return_value=SimpleNamespace(id=501, workflow_id=33)
+            return_value=SimpleNamespace(id=501, workflow_id=33, initial_context={})
         )
         mock_manager.handle_websocket = AsyncMock()
 

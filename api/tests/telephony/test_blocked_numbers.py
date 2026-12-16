@@ -15,7 +15,9 @@ API_DIR = Path(__file__).resolve().parents[2]
 
 def test_list_holds_every_number():
     numbers = blocked_numbers()
-    assert len(numbers) == 998
+    # The original import contained 998 entries. One was removed in 770c68f.
+    assert len(numbers) == 997
+    assert "5513326220" not in numbers
     assert all(len(n) == 10 and n.isdigit() for n in numbers)
 
 

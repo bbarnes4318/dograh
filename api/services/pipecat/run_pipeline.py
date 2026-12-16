@@ -1,4 +1,5 @@
 import asyncio
+import time
 from typing import Optional
 
 from fastapi import HTTPException
@@ -6,7 +7,7 @@ from loguru import logger
 from pydantic import ValidationError
 
 from api.db import db_client
-from api.enums import WorkflowRunMode
+from api.enums import MuteReason, WorkflowRunMode
 from api.schemas.workflow_configurations import (
     DEFAULT_BUFFER_MUTED_SPEECH,
     DEFAULT_MAX_CALL_DURATION_SECONDS,
@@ -100,6 +101,11 @@ from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnal
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.extensions.voicemail.voicemail_detector import VoicemailDetector
+from pipecat.frames.frames import (
+    BotSpeakingFrame,
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+)
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMAssistantAggregatorParams,
     LLMContextAggregatorPair,
@@ -232,7 +238,13 @@ def _create_non_realtime_user_turn_stop_strategies(
     return [SpeechTimeoutUserTurnStopStrategy()]
 
 
-def _create_realtime_user_turn_config(provider: str):
+def _vad_params(telephony: bool) -> VADParams:
+    if telephony:
+        return VADParams(stop_secs=0.65, confidence=0.75, min_volume=0.62)
+    return VADParams(stop_secs=0.2)
+
+
+def _create_realtime_user_turn_config(provider: str, *, telephony: bool = False):
     """Return user turn strategies and optional local VAD for realtime providers."""
 
     def external_provider_turn_config():
@@ -252,7 +264,7 @@ def _create_realtime_user_turn_config(provider: str):
                 ],
                 stop=[SpeechTimeoutUserTurnStopStrategy(wait_for_transcript=False)],
             ),
-            SileroVADAnalyzer(params=VADParams(stop_secs=0.2)),
+            SileroVADAnalyzer(params=_vad_params(telephony)),
         )
 
     if provider in {
@@ -289,7 +301,55 @@ def _create_user_mute_strategies(
     *,
     realtime_provider: str | None,
     start_allow_interrupt: bool = False,
+    telephony: bool = False,
 ):
+    if telephony:
+        # The aggregator checks this on every frame, including continuous
+        # inbound audio. Never depend on a single bot-stop event to open it.
+        last_playback = None
+        waiting_since = None
+        started = None
+        finished = False
+
+        async def greeting_mute(frame):
+            nonlocal waiting_since, started, finished, last_playback
+            muted = await engine.should_mute_user(frame)
+            if finished:
+                return muted
+            now = time.monotonic()
+            if waiting_since is None:
+                waiting_since = now
+            if isinstance(frame, BotStoppedSpeakingFrame):
+                finished = True
+                return muted
+            if isinstance(frame, BotStartedSpeakingFrame):
+                if started is not None:
+                    finished = True
+                    return muted
+                started = now
+            if isinstance(frame, (BotStartedSpeakingFrame, BotSpeakingFrame)):
+                last_playback = now
+            if started is None:
+                # GPT-Live may wait for caller audio before it speaks.
+                return muted or (
+                    realtime_provider != ServiceProviders.OPENAI_LIVE.value
+                    and now - waiting_since < 2.0
+                )
+            if now - started < 1.5:
+                return True
+            # Honor long, non-interruptible greetings while the transport
+            # emits playback heartbeats. Recover if the stop frame was lost.
+            if (
+                now - last_playback >= 2.0
+                and engine.get_mute_reason() == MuteReason.NO_INTERRUPT
+            ):
+                return False
+            return muted
+
+        return [
+            FunctionCallUserMuteStrategy(),
+            CallbackUserMuteStrategy(should_mute_callback=greeting_mute),
+        ]
     strategies = [
         FunctionCallUserMuteStrategy(),
         CallbackUserMuteStrategy(should_mute_callback=engine.should_mute_user),
@@ -298,7 +358,7 @@ def _create_user_mute_strategies(
     # forward. Muting the caller until the bot's first turn would leave the
     # call silent whenever the model waits for the caller to speak first.
     #
-    # A start node with allow_interrupt=True has opted in to being talked over,
+    # Outside telephony a start node with allow_interrupt=True has opted in to being talked over,
     # so the caller's first words ("Hello?") must be a live turn that the start
     # node answers, not text muted and replayed after the greeting.
     if (
@@ -441,6 +501,7 @@ async def _run_pipeline_telephony_impl(
             workflow_run=workflow_run,
             resolved_user_config=user_config,
             organization_id=organization_id,
+            telephony=True,
         )
     except Exception as e:
         logger.error(
@@ -616,6 +677,7 @@ async def _run_pipeline_impl(
     workflow_run=None,
     resolved_user_config=None,
     organization_id: int | None = None,
+    telephony: bool = False,
 ) -> None:
     """
     Run the pipeline with the given transport and configuration
@@ -1029,11 +1091,11 @@ async def _run_pipeline_impl(
     user_mute_strategies = _create_user_mute_strategies(
         engine,
         realtime_provider=user_config.realtime.provider if is_realtime else None,
+        telephony=telephony,
         start_allow_interrupt=bool(
             workflow_graph.nodes[workflow_graph.start_node_id].allow_interrupt
         ),
     )
-    user_vad_analyzer = SileroVADAnalyzer(params=VADParams(stop_secs=0.2))
 
     # Configure turn strategies based on STT provider, model, and workflow configuration
     if is_realtime:
@@ -1041,9 +1103,10 @@ async def _run_pipeline_impl(
         # Realtime services still need user-turn tracking even when the model
         # itself owns speech generation and interruption behavior.
         user_turn_strategies, user_vad_analyzer = _create_realtime_user_turn_config(
-            user_config.realtime.provider
+            user_config.realtime.provider, telephony=telephony
         )
     else:
+        user_vad_analyzer = SileroVADAnalyzer(params=_vad_params(telephony))
         # Some STT services emit their own turn boundaries, so the aggregator
         # follows those external signals. Other models use configurable turn
         # detection.

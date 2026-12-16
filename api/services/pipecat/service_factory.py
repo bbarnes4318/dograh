@@ -766,7 +766,7 @@ def create_tts_service(
         _validate_runtime_service_url(user_config.tts.base_url, "base_url")
         elevenlabs_url = _elevenlabs_websocket_url(user_config.tts.base_url)
         return ElevenLabsTTSService(
-            reconnect_on_error=False,
+            reconnect_on_error=True,
             api_key=user_config.tts.api_key,
             url=elevenlabs_url,
             settings=ElevenLabsTTSSettings(
@@ -1228,6 +1228,7 @@ def create_llm_service_from_provider(
             kwargs["base_url"] = base_url
         if "gpt-5" in model:
             return OpenAILLMService(
+                retry_on_timeout=True,
                 api_key=api_key,
                 settings=OpenAILLMSettings(
                     model=model,
@@ -1239,6 +1240,7 @@ def create_llm_service_from_provider(
                 **kwargs,
             )
         return OpenAILLMService(
+            retry_on_timeout=True,
             api_key=api_key,
             settings=OpenAILLMSettings(model=model, temperature=0.1),
             **kwargs,

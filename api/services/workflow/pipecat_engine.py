@@ -28,6 +28,7 @@ from api.services.pipecat.output_gate import (
 )
 from api.services.pipecat.thinking_cue import ThinkingCue
 from api.services.sms.recipient import snapshot_call_parties
+from api.services.workflow.call_outcome import resolve_outcome
 from api.services.workflow.workflow_graph import Edge, Node, WorkflowGraph
 
 if TYPE_CHECKING:
@@ -479,7 +480,7 @@ class PipecatEngine:
                         # appended and never answered. Clear it here.
                         self._transition_in_progress = False
                         await self.end_call_with_reason(
-                            EndTaskReason.USER_QUALIFIED.value
+                            EndTaskReason.END_CALL_TOOL_REASON.value
                         )
 
                 result = {"status": "done"}
@@ -1016,6 +1017,12 @@ class PipecatEngine:
         # Record the call disposition: prefer one extracted from the conversation,
         # otherwise fall back to the disconnect reason.
         call_disposition = self._gathered_context.get("call_disposition", "") or reason
+        if reason == EndTaskReason.END_CALL_TOOL_REASON.value:
+            call_disposition = resolve_outcome(self._gathered_context) or (
+                reason if call_disposition == "user_qualified" else call_disposition
+            )
+        elif reason == EndTaskReason.PIPELINE_ERROR.value:
+            call_disposition = reason
         self._gathered_context["call_disposition"] = call_disposition
         self._gathered_context["mapped_call_disposition"] = call_disposition
 
@@ -1145,7 +1152,7 @@ class PipecatEngine:
             async def on_context_updated() -> None:
                 if self._current_node.is_end:
                     self._transition_in_progress = False
-                    await self.end_call_with_reason(EndTaskReason.USER_QUALIFIED.value)
+                    await self.end_call_with_reason(EndTaskReason.END_CALL_TOOL_REASON.value)
 
             await function_call_params.result_callback(
                 {"status": "success", "action": "playback_complete"},

@@ -24,6 +24,7 @@ from api.services.reports.conversion_analytics import (
     DEFAULT_CONVERSION_DISPOSITIONS,
 )
 from api.services.storage import storage_fs
+from api.services.workflow.call_outcome import resolve_outcome
 from api.utils.artifacts import artifact_url
 
 router = APIRouter(prefix="/organizations/reports")
@@ -376,7 +377,7 @@ async def search_transcripts(
 # result per run in Redis so live polling stays cheap.
 # ---------------------------------------------------------------------------
 
-_CLS_CACHE_PREFIX = "insights:v4:"
+_CLS_CACHE_PREFIX = "insights:v5:"
 _CLS_CACHE_TTL = 60 * 60 * 24 * 30  # 30 days
 
 # What the live call pipeline persisted when it hung up on a machine. These are
@@ -385,11 +386,14 @@ _CLS_CACHE_TTL = 60 * 60 * 24 * 30  # 30 days
 # whatever the transcript, the LLM judgment or the heuristics say. Keep in sync
 # with the dispositions/tags passed to ``end_call_for_hygiene`` and the
 # voicemail detector's ``EndTaskReason.VOICEMAIL_DETECTED``.
-_MACHINE_DISPOSITIONS = frozenset({"voicemail_detected", "answering_bot"})
+_MACHINE_DISPOSITIONS = frozenset(
+    {"voicemail_detected", "answering_bot", "voicemail", "machine_answer"}
+)
 _MACHINE_TAGS = frozenset(
     {
         "voicemail_detected",
         "answering_bot",
+        "machine_answer",
         "vm_keyword_guard",
         "vm_after_screener",
         "call_screener_no_pickup",
@@ -398,6 +402,13 @@ _MACHINE_TAGS = frozenset(
 )
 
 _VM_PHRASES = [
+    "colossus by google",
+    "recording this call for the person",
+    "please stay online while we connect your call",
+    "our office hours are",
+    "please press 1",
+    "please press one",
+    "please send a text message and i will get back to you",
     "leave a message",
     "leave your message",
     "please leave",
@@ -599,9 +610,17 @@ def _classify_run(
     transfer_state: Optional[str],
     category_override: Optional[str] = None,
     call_tags: Optional[List[str]] = None,
+    gathered_context: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """Classify one call transcript. Returns a JSON-serializable summary dict."""
-    machine_answer = _is_machine_answer(dispo, call_tags)
+    fields = dict(gathered_context or {})
+    for tag in call_tags or []:
+        if tag in ("dnc", "removal_requested", "not_interested"):
+            fields[tag] = True
+    outcome = resolve_outcome(fields, dispo)
+    machine_answer = (
+        _is_machine_answer(dispo, call_tags) or outcome in _MACHINE_DISPOSITIONS
+    )
     turns = _parse_turns(txt or "")
     users = [t[2].strip() for t in turns if t[1] == "user" and t[2].strip()]
     asst = [t[2].strip() for t in turns if t[1] == "assistant"]
@@ -622,10 +641,13 @@ def _classify_run(
     # the LLM judgment; else heuristic
     if machine_answer:
         category = "voicemail"
+    elif any(p in low_all_users for p in _VM_PHRASES) or _re.search(
+        r"\bdial (?:\w+ ){0,6}extension\b",
+        _re.sub(r"[^a-z0-9]+", " ", low_all_users.replace("'", "").replace("’", "")),
+    ):
+        category = "voicemail"
     elif not turns or not asst:
         category = "no_answer"
-    elif any(p in low_all_users for p in _VM_PHRASES):
-        category = "voicemail"
     elif category_override in ("human", "voicemail", "no_speech", "echo"):
         category = category_override
     elif not users:
@@ -643,20 +665,29 @@ def _classify_run(
     )
     # The transfer tool refuses to dial a buyer for a machine, so an offer line
     # the agent read to a mailbox is not an interested prospect.
-    fired_transfer = not machine_answer and (
+    fired_transfer = category != "voicemail" and (
         dispo == "transfer_call" or any(p in low_full for p in _XFER_PHRASES)
     )
-    transfer_answered = not machine_answer and transfer_state in (
+    transfer_answered = category != "voicemail" and transfer_state in (
         "terminated",
         "completed",
     )
 
-    dnc = any(k in low_all_users for k in _DNC_PHRASES)
-    not_interested = any(k in low_all_users for k in _NOT_INTERESTED_PHRASES)
+    dnc = outcome in ("dnc", "removal_requested") or any(
+        k in low_all_users for k in _DNC_PHRASES
+    )
+    not_interested = outcome in ("declined", "not_interested", "hostile") or any(
+        k in low_all_users for k in _NOT_INTERESTED_PHRASES
+    )
     audio_issue = any(k in low_full for k in _AUDIO_PHRASES) or (
         sum(1 for u in users if u.lower().strip(" .?!") == "hello") >= 2
     )
-    busy = any(k in low_all_users for k in _BUSY_PHRASES)
+    busy = outcome == "busy" or any(k in low_all_users for k in _BUSY_PHRASES)
+
+    if dispo != "transfer_call" and (
+        dnc or not_interested or outcome == "wrong_number"
+    ):
+        fired_transfer = transfer_answered = False
 
     # outcome (mirrors the verified analysis rules)
     if fired_transfer:
@@ -665,28 +696,41 @@ def _classify_run(
             if transfer_answered
             else "Transferred - buyer no-answer"
         )
+    elif category == "voicemail":
+        result = "Voicemail"
     elif dnc:
         result = "DNC / remove request"
+    elif outcome == "wrong_number" or "wrong number" in low_all_users:
+        result = "Wrong number"
+    elif not_interested:
+        result = "Hostile refusal" if outcome == "hostile" else "Not interested"
+    elif busy:
+        result = "Busy"
+    elif outcome == "cpa_callback_requested":
+        result = "Callback requested"
+    elif outcome == "cpa_info_requested":
+        result = "Information requested"
+    elif dispo == "pipeline_error":
+        result = "System error"
     elif reached_offer and category == "human":
         result = "Offer made - declined"
-    elif dispo == "user_qualified":
-        result = "Qualified (pre-offer)"
-    elif not_interested:
-        result = "Not interested"
+    elif dispo in ("user_qualified", "end_call_tool"):
+        result = "Ended by agent"
     elif dispo == "user_idle_max_duration_exceeded":
         result = "Went silent / dead air"
     elif dispo == "user_hangup":
         result = "Hung up during convo"
-    elif dispo == "end_call_tool":
-        result = "Ended by agent"
-    elif dispo == "pipeline_error":
-        result = "System error"
     else:
         result = dispo or "No answer"
 
     # non-conversion reason (humans only)
     reason = None
-    if category == "human" and not transfer_answered:
+    lead = result in ("Information requested", "Callback requested")
+    if result == "System error":
+        reason = fields.get("reason") or "Pipeline error"
+    elif result == "Wrong number":
+        reason = result
+    elif category == "human" and not transfer_answered and not lead:
         if fired_transfer:
             reason = "Interested - lost at handoff (buyer no-answer)"
         elif dnc:
@@ -712,6 +756,7 @@ def _classify_run(
     warm_drop = (
         category == "human"
         and not fired_transfer
+        and not lead
         and not dnc
         and not not_interested
         and dur >= 30
@@ -730,7 +775,7 @@ def _classify_run(
         "transfer_answered": bool(transfer_answered),
         "audio_issue": bool(audio_issue),
         "opener_drop": bool(
-            category == "human" and dispo == "user_hangup" and dur <= 20
+            category == "human" and result == "Hung up during convo" and dur <= 20
         ),
         "voicemail_leak": bool(voicemail_leak),
         "warm_drop": bool(warm_drop),
@@ -981,6 +1026,7 @@ async def get_campaign_insights(
                                       r.initial_context->>'called_number')
                    END /* hopwhistle-live-results-phone */ as phone,
                    r.call_type as direction,
+                   r.gathered_context as outcome_context,
                    r.gathered_context->>'call_disposition' as dispo,
                    r.gathered_context->>'transfer_state' as transfer_state,
                    r.gathered_context->'nodes_visited' as nodes_visited,
@@ -1059,6 +1105,7 @@ async def get_campaign_insights(
                 r["transfer_state"],
                 category_override=cats.get(r["id"]),
                 call_tags=_json_list(r["call_tags"]),
+                gathered_context=r.get("outcome_context"),
             )
             cached[r["id"]] = cls
             pipe.set(
@@ -1090,6 +1137,7 @@ async def get_campaign_insights(
                 _json_list(r["nodes_visited"]),
                 r["transfer_state"],
                 call_tags=_json_list(r["call_tags"]),
+                gathered_context=r.get("outcome_context"),
             )
             cached[r["id"]] = cls
             pipe.set(

@@ -619,3 +619,67 @@ async def test_interim_transcript_starts_user_turn_and_interrupts():
             await wait_until(lambda: h.down.of(InterruptionFrame))
     assert isinstance(started[0], TranscriptionUserTurnStartStrategy)
     assert h.errors() == []
+
+
+async def test_ari_caller_audio_reaches_user_aggregator_without_bot_stop():
+    from unittest.mock import AsyncMock, Mock, patch
+
+    from pipecat.audio.vad.silero import SileroVADAnalyzer
+    from pipecat.frames.frames import BotStartedSpeakingFrame, StartFrame
+    from pipecat.processors.aggregators.llm_context import LLMContext
+    from pipecat.processors.aggregators.llm_response_universal import (
+        LLMUserAggregator,
+        LLMUserAggregatorParams,
+    )
+
+    from api.services.pipecat.run_pipeline import (
+        _create_user_mute_strategies,
+        _vad_params,
+    )
+    from api.services.telephony.providers.ari.serializers import AsteriskFrameSerializer
+
+    serializer = AsteriskFrameSerializer("channel", "localhost", "test", "test")
+    await serializer.setup(StartFrame(audio_in_sample_rate=RATE))
+    engine = Mock(should_mute_user=AsyncMock(return_value=False))
+    strategies = _create_user_mute_strategies(
+        engine, realtime_provider=None, telephony=True, start_allow_interrupt=True
+    )
+    context = LLMContext()
+    user = LLMUserAggregator(
+        context,
+        params=LLMUserAggregatorParams(
+            user_mute_strategies=strategies,
+            vad_analyzer=SileroVADAnalyzer(params=_vad_params(True)),
+        ),
+    )
+    with patch("api.services.pipecat.run_pipeline.time") as clock:
+        clock.monotonic.return_value = 10
+        async with (
+            FakeHopSTT() as server,
+            Harness(make_stt(server.url), extra=[user]) as h,
+        ):
+            conn = await server.wait_conn(1)
+            await h.worker.queue_frame(BotStartedSpeakingFrame())
+            await wait_until(
+                lambda: any(
+                    isinstance(c.args[0], BotStartedSpeakingFrame)
+                    for c in engine.should_mute_user.await_args_list
+                )
+            )
+            assert user._user_is_muted
+            clock.monotonic.return_value = 11.6
+            pcm = bytearray()
+            for _ in range(10):
+                frame = await serializer.deserialize(b"\x80\x00" * 80)
+                assert frame.sample_rate == RATE and len(frame.audio) == FRAME_BYTES
+                pcm.extend(frame.audio)
+                await h.worker.queue_frame(frame)
+            await wait_until(lambda: len(conn.audio) == len(pcm))
+            assert conn.audio == pcm
+            await wait_until(lambda: not user._user_is_muted)
+            await conn.transcript("Calling you back.", final=True, end_ms=200)
+            await wait_until(lambda: context.get_messages())
+            assert context.get_messages()[-1] == {
+                "role": "user",
+                "content": "Calling you back.",
+            }

@@ -838,9 +838,13 @@ class CustomToolManager:
 
                 # Handle end call reason if enabled
                 end_call_reason_enabled = config.get("endCallReason", False)
+                end_reason = (function_call_params.arguments or {}).get("end_reason")
+                if end_reason:
+                    self._engine._gathered_context["end_reason"] = end_reason
                 if end_call_reason_enabled:
                     reason = (
-                        function_call_params.arguments.get("reason", "")
+                        (function_call_params.arguments or {}).get("reason")
+                        or self._engine._gathered_context.get("call_disposition")
                         or "end_call_tool"
                     )
                     logger.info(f"End call reason: {reason}")
