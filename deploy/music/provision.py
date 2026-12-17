@@ -106,9 +106,17 @@ def main():
                     "-v", "ON_ERROR_STOP=1", "-v", f"did={args.did}"]
     def check_hopp_inventory():
         subprocess.run(hopp_command, input="""BEGIN READ ONLY;
+SET LOCAL lock_timeout = '1s';
+SET LOCAL statement_timeout = '15s';
 SELECT 1 / ((NOT EXISTS (
     SELECT 1 FROM phone_numbers
     WHERE right(regexp_replace(number, '[^0-9]', '', 'g'), 10) = right(:'did', 10)
+    UNION ALL
+    SELECT 1 FROM did_routes
+    WHERE right(regexp_replace(did, '[^0-9]', '', 'g'), 10) = right(:'did', 10)
+    UNION ALL
+    SELECT 1 FROM carriers
+    WHERE right(regexp_replace("callerIdNumber", '[^0-9]', '', 'g'), 10) = right(:'did', 10)
 ))::int);
 ROLLBACK;
 """, text=True, check=True)

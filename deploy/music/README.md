@@ -31,7 +31,8 @@ DIDs in US E.164 format, one per line. A list of numbers merely owned by the
 carrier account is not sufficient. Check SSI and all other customer inventory,
 including carrier-side routing; no existing number can be transferred or
 shared by this procedure. The provisioner fails closed if the DID is listed
-in **any** Hoppwhistle phone_numbers row, or in another Dograh organization's
+in **any** Hoppwhistle phone_numbers or did_routes row, or fixed caller ID
+on a Hoppwhistle carriers row, or in another Dograh organization's
 phone number rows or legacy from_numbers/pool_numbers. The two databases cannot
 be committed atomically together, so the carrier reservation and operator
 exclusive allocation window are mandatory. No shared numbers or linked

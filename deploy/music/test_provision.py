@@ -60,6 +60,8 @@ class InventoryTest(unittest.TestCase):
                 run.assert_called_once()
                 self.assertIn("hopp-fixture",run.call_args.args[0])
                 self.assertIn("BEGIN READ ONLY",run.call_args.kwargs["input"])
+                for table in ("phone_numbers", "did_routes", "carriers"):
+                    self.assertIn("FROM "+table,run.call_args.kwargs["input"])
 
     def test_plan_checks_hopp_then_dograh_without_apply(self):
         with tempfile.TemporaryDirectory() as directory:
