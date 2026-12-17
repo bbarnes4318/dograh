@@ -26,7 +26,7 @@ INSERT INTO organization_configurations(organization_id,key,value) VALUES
   (1,'INBOUND_ROUTING_LINKED_WORKSPACES','{"workspaces":[{"organization_id":99}]}'),
   (1,'ORGANIZATION_PREFERENCES','{"test_phone_number":"+12025550100"}');
 INSERT INTO telephony_configurations(organization_id,name,provider,credentials,is_default_outbound)
-VALUES (1,'source','ari','{"ari_endpoint":"http://fixture","app_name":"shared","app_password":"fixture","from_numbers":["+12025550100"],"pool_numbers":[],"external_pbx":{"private":"never-copy"}}',true);
+VALUES (1,'source','ari','{"ari_endpoint":"http://fixture","app_name":"shared","app_password":"fixture","outbound_carrier":"sipsmart","from_numbers":["+12025550100"],"pool_numbers":[],"external_pbx":{"private":"never-copy"}}',true);
 INSERT INTO telephony_phone_numbers(organization_id,telephony_configuration_id,address,address_normalized)
 VALUES (1,1,'+12025550100','+12025550100');
 INSERT INTO integrations VALUES (1,'{"private":"never-copy"}');
@@ -53,7 +53,9 @@ SELECT 1 / (((SELECT count(*) FROM organizations)=2
   AND (SELECT count(*) FROM telephony_phone_numbers)=2
   AND (SELECT count(*) FROM telephony_configurations)=2
   AND (SELECT count(*) FROM organization_configurations WHERE organization_id=2)=2
+  AND (SELECT credentials->>'outbound_carrier' = 'sipsmart' FROM telephony_configurations WHERE organization_id=2)
   AND (SELECT credentials->'external_pbx' IS NULL FROM telephony_configurations WHERE organization_id=2)
   AND (SELECT credentials::jsonb->'from_numbers' = '["+12025550101"]'::jsonb FROM telephony_configurations WHERE organization_id=2)
 )::int);
 \echo 'Music fixture plan, apply, rerun and isolation assertions passed'
+

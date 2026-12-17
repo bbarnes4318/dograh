@@ -9,7 +9,8 @@ SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
 \if :apply
   SELECT pg_advisory_xact_lock(hashtext('hoppwhistle-music-provision-v1'));
-  LOCK TABLE telephony_phone_numbers IN SHARE ROW EXCLUSIVE MODE;
+  -- Carrier-side reservation and the operator allocation window prevent
+  -- competing assignments. Do not lock a shared production table.
 \else
   SET TRANSACTION READ ONLY;
 \endif
@@ -26,13 +27,13 @@ AND encode(sha256(convert_to(credentials::jsonb::text,'UTF8')), 'hex') = :'ari_s
 AND coalesce(credentials->>'ari_endpoint','') <> ''
 AND coalesce(credentials->>'app_name','') <> ''
 AND coalesce(credentials->>'app_password','') <> ''
-AND coalesce(credentials->>'outbound_carrier','fractel') IN ('fractel','sipsmart')
+AND lower(coalesce(credentials->>'outbound_carrier','')) = 'sipsmart'
 \gset
 
 SELECT coalesce((SELECT id FROM organizations WHERE provider_id='org_hoppwhistle-music'),0) AS music_org,
        coalesce((SELECT id FROM users WHERE provider_id='hoppwhistle-music'),0) AS music_user
 \gset
-SELECT (:music_org = 0 AND :music_user = 0) AS fresh \gset
+SELECT (:music_org = 0 AND :music_user = 0) AS fresh, 0 AS music_config \gset
 
 \echo 'Checking caller ID and dedicated identity; no takeover, no legacy pool copy'
 SELECT 1 / ((:'did' ~ '^\+1[2-9][0-9]{9}$')::int);
@@ -67,7 +68,7 @@ SELECT 1 / ((NOT EXISTS (
   -- An existing account is not overwritten. Any drift or differently authorized
   -- credentials requires an explicit operator change rather than a destructive rerun.
   SELECT id AS music_config FROM telephony_configurations
-  WHERE organization_id=:music_org AND name='Music approved ARI'
+  WHERE organization_id=:music_org AND name='Music approved SIPSmart'
     AND provider='ari' AND is_default_outbound IS TRUE \gset
   SELECT 1 / (( (SELECT count(*) FROM telephony_configurations WHERE organization_id=:music_org)=1
     AND EXISTS (SELECT 1 FROM telephony_phone_numbers WHERE organization_id=:music_org
@@ -84,7 +85,7 @@ SELECT 1 / ((NOT EXISTS (
         'provider','ari','ari_endpoint',s.credentials->>'ari_endpoint',
         'app_name',s.credentials->>'app_name','app_password',s.credentials->>'app_password',
         'ws_client_name',s.credentials->>'ws_client_name',
-        'outbound_carrier',coalesce(s.credentials->>'outbound_carrier','fractel'),
+        'outbound_carrier','sipsmart',
         'from_numbers',jsonb_build_array(:'did'),'pool_numbers','[]'::jsonb))
   ))::int);
   \if :apply
@@ -112,11 +113,11 @@ SELECT 1 / ((NOT EXISTS (
     VALUES (:music_org,'CONCURRENT_CALL_LIMIT','{"value":1}'::json,now(),now());
 
     INSERT INTO telephony_configurations (organization_id,name,provider,credentials,is_default_outbound,created_at,updated_at)
-    SELECT :music_org,'Music approved ARI','ari',jsonb_strip_nulls(jsonb_build_object(
+    SELECT :music_org,'Music approved SIPSmart','ari',jsonb_strip_nulls(jsonb_build_object(
         'provider','ari','ari_endpoint',credentials->>'ari_endpoint',
         'app_name',credentials->>'app_name','app_password',credentials->>'app_password',
         'ws_client_name',credentials->>'ws_client_name',
-        'outbound_carrier',coalesce(credentials->>'outbound_carrier','fractel'),
+        'outbound_carrier','sipsmart',
         'from_numbers',jsonb_build_array(:'did'),'pool_numbers','[]'::jsonb
       ))::json,true,now(),now()
     FROM telephony_configurations WHERE id=:source_ari
@@ -137,4 +138,5 @@ SELECT 1 / ((NOT EXISTS (
   \echo 'DRY RUN: no writes performed'
 \endif
 \set QUIET off
-SELECT :music_user AS music_user_id,:music_org AS music_organization_id,:'fresh'::boolean AS would_create;
+SELECT :music_user AS music_user_id,:music_org AS music_organization_id,:music_config AS music_config_id,:'fresh'::boolean AS would_create;
+

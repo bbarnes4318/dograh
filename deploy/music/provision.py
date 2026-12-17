@@ -67,6 +67,11 @@ def main():
     p.add_argument("--model-sha")
     p.add_argument("--did")
     p.add_argument("--key-file", type=Path)
+    p.add_argument("--sipsmart-inventory", type=Path,
+                   help="Operator-verified SIPSmart account export: one reserved Music E.164 DID per line")
+    p.add_argument("--hopp-postgres-container")
+    p.add_argument("--hopp-db-user")
+    p.add_argument("--hopp-db-name")
     p.add_argument("--approve-shared-config-and-number", action="store_true")
     args = p.parse_args()
     command = ["docker", "exec", "-i", args.postgres_container, "psql",
@@ -81,8 +86,33 @@ def main():
         and re.fullmatch(r"[a-f0-9]{64}", args.model_sha or "")
         and re.fullmatch(r"\+1[2-9][0-9]{9}", args.did or "")
         and args.approve_shared_config_and_number
+        and args.sipsmart_inventory and args.hopp_postgres_container
+        and args.hopp_db_user and args.hopp_db_name
     ):
-        p.error("Explicit approved live source, ARI/model fingerprints and Music-authorized US E.164 DID are required")
+        p.error("Approved SIPSmart source, ARI/model fingerprints, reserved Music DID, verified SIPSmart inventory, and live Hoppwhistle DB are required")
+    # Only accept a DID in the operator-verified SIPSmart account inventory.
+    # The operator must reserve it for Music carrier-side before applying. Never
+    # assume all numbers in a shared account are available to Music.
+    approved = {line.strip() for line in args.sipsmart_inventory.read_text().splitlines()
+                if line.strip()}
+    if any(not re.fullmatch(r"\+1[2-9][0-9]{9}", n) for n in approved):
+        p.error("SIPSmart inventory must contain only reserved Music E.164 US DIDs, one per line")
+    if args.did not in approved:
+        p.error("DID is not on the reserved Music SIPSmart inventory")
+    # Fail closed against every Hoppwhistle tenant, including SSI, regardless
+    # of status or carrier label. No number assignments are modified.
+    hopp_command = ["docker", "exec", "-i", args.hopp_postgres_container, "psql",
+                    "-X", "-U", args.hopp_db_user, "-d", args.hopp_db_name,
+                    "-v", "ON_ERROR_STOP=1", "-v", f"did={args.did}"]
+    def check_hopp_inventory():
+        subprocess.run(hopp_command, input="""BEGIN READ ONLY;
+SELECT 1 / ((NOT EXISTS (
+    SELECT 1 FROM phone_numbers
+    WHERE right(regexp_replace(number, '[^0-9]', '', 'g'), 10) = right(:'did', 10)
+))::int);
+ROLLBACK;
+""", text=True, check=True)
+    check_hopp_inventory()
     apply = args.mode == "apply"
     # Before issuing an application secret, repeat every preflight as read-only.
     values = {"apply": "false", "source_provider": args.source_provider,
@@ -96,6 +126,7 @@ def main():
     if apply:
         if args.key_file is None:
             p.error("--key-file is required for apply (new application credential, kept outside git)")
+        check_hopp_inventory()
         key = key_file(args.key_file)
         values.update(apply="true", key_hash=hashlib.sha256(key.encode()).hexdigest(), key_prefix=key[:8])
         run()
@@ -108,3 +139,4 @@ if __name__ == "__main__":
         # CalledProcessError includes the argv (key hash/prefix); omit it.
         print(f"Music provisioning stopped: {type(exc).__name__}", file=sys.stderr)
         sys.exit(1)
+
