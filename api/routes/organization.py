@@ -89,6 +89,18 @@ from api.utils.common import get_backend_endpoints
 
 router = APIRouter(prefix="/organizations", tags=["organizations"])
 
+def _require_operator_managed_music_telephony(user: UserModel) -> None:
+    """Music shares an approved ARI account, not its other customers' numbers.
+
+    The dedicated account (including its API keys) may assign its provisioned
+    DID to its own workflows/routing groups, but cannot add or replace carrier
+    configurations or numbers through the UI/API. Changes require operator
+    approval and the production provisioning procedure.
+    """
+    if getattr(user, "provider_id", None) == "hoppwhistle-music":
+        raise HTTPException(status_code=403, detail="Music telephony inventory is operator-managed")
+
+
 
 def _sensitive_fields(provider_name: str) -> List[str]:
     """Field names that should be masked when displaying stored config.
@@ -661,6 +673,7 @@ async def create_telephony_configuration(
     user: UserModel = Depends(get_user),
 ):
     """Create a new telephony configuration for the org."""
+    _require_operator_managed_music_telephony(user)
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 
@@ -727,6 +740,7 @@ async def update_telephony_configuration(
     request: TelephonyConfigurationUpdateRequest,
     user: UserModel = Depends(get_user),
 ):
+    _require_operator_managed_music_telephony(user)
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 
@@ -764,6 +778,7 @@ async def update_telephony_configuration(
     response_model=TelephonyConfigurationDetail,
 )
 async def set_default_outbound(config_id: int, user: UserModel = Depends(get_user)):
+    _require_operator_managed_music_telephony(user)
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 
@@ -779,6 +794,7 @@ async def set_default_outbound(config_id: int, user: UserModel = Depends(get_use
 async def delete_telephony_configuration(
     config_id: int, user: UserModel = Depends(get_user)
 ):
+    _require_operator_managed_music_telephony(user)
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 
@@ -870,6 +886,7 @@ async def create_phone_number(
     request: PhoneNumberCreateRequest,
     user: UserModel = Depends(get_user),
 ):
+    _require_operator_managed_music_telephony(user)
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
     cfg = await _ensure_config_belongs_to_org(config_id, user.selected_organization_id)
@@ -1046,6 +1063,7 @@ async def delete_phone_number(
     phone_number_id: int,
     user: UserModel = Depends(get_user),
 ):
+    _require_operator_managed_music_telephony(user)
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
     await _ensure_config_belongs_to_org(config_id, user.selected_organization_id)
@@ -1119,6 +1137,7 @@ async def save_telephony_configuration(
     original payload shape so existing UI clients keep working. Prefer the
     multi-config + phone-number endpoints for new clients.
     """
+    _require_operator_managed_music_telephony(user)
     if not user.selected_organization_id:
         raise HTTPException(status_code=400, detail="No organization selected")
 

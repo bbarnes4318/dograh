@@ -23,6 +23,11 @@ export function getServerBackendUrl() {
  * resolveWebhookBaseUrl.
  */
 export function resolveBrowserBackendUrl(backendApiEndpoint?: string | null): string {
+    // Music's separate origin translates only its own session cookies and
+    // validates the workspace at the proxy; never escape to a shared host.
+    if (typeof window !== 'undefined' && window.location.hostname === 'music-aivoice.netenroll.com') {
+        return window.location.origin;
+    }
     return (
         process.env.NEXT_PUBLIC_BACKEND_URL ||
         backendApiEndpoint ||
