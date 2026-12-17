@@ -1,0 +1,45 @@
+# Depot CI independent orchestration. No GitHub Actions execution; no publishing or deployment.
+name: Music UI validation
+on:
+  push:
+    branches: [feature/music-voice-workspace-phase1, 'music/**']
+    paths: ['ui/**', 'deploy/music/**', '.depot/workflows/music-ui-check.yml']
+  pull_request:
+    paths: ['ui/**', 'deploy/music/**', '.depot/workflows/music-ui-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event_name != 'pull_request' || github.head_ref == 'feature/music-voice-workspace-phase1' || startsWith(github.head_ref, 'music/')
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify Music provisioning logic (fixtures only)
+        run: |
+          cd deploy/music
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_provision.py
+      - name: Audit runtime dependencies (no install or production connection)
+        working-directory: ui
+        run: npm audit --package-lock-only --omit=dev --audit-level=high
+      - name: Build UI from tracked Music source only
+        run: |
+          set -euo pipefail
+          context="$(mktemp -d)"
+          trap 'rm -rf "$context"' EXIT
+          git archive HEAD ui | tar -x -C "$context"
+          docker build --platform linux/amd64 -f "$context/ui/Dockerfile" -t music-ui-check:local "$context"
+          docker image inspect --format '{{.Id}}' music-ui-check:local
+      - name: Boot UI on a disconnected network with no production credentials
+        run: |
+          set -euo pipefail
+          docker run -d --name music-ui-check --network none --memory 512m --cpus .75 --pids-limit 128 --cap-drop ALL --security-opt no-new-privileges -e PORT=13010 -e HOSTNAME=127.0.0.1 -e BACKEND_URL=http://127.0.0.1:1 music-ui-check:local node server.js
+          trap 'docker rm -f music-ui-check >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do
+            if docker exec music-ui-check node -e 'fetch("http://127.0.0.1:13010/",{redirect:"manual"}).then(r=>{if(![200,302,303,307,308].includes(r.status))process.exit(1)}).catch(()=>process.exit(1))'; then exit 0; fi
+            sleep 2
+          done
+          exit 1

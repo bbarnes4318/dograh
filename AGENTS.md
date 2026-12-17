@@ -55,3 +55,6 @@ source venv/bin/activate && set -a && source api/.env.test && set +a && python -
 # Backend scripts
 source venv/bin/activate && set -a && source api/.env && set +a && python -m scripts.dump_docs_openapi
 ```
+
+## Music pilot CI exception (Depot)
+Music-only validation runs in Depot CI under `.depot/workflows/music-ui-check.yml`; the independent Hoppwhistle Music release pipeline builds the exact reviewed Dograh commit. Do not use GitHub Actions, shared deployment scripts, or production Docker builds. Never rerun Music provisioning; the existing production workspace is verified. This does not migrate other applications or workflows.
