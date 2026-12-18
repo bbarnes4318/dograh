@@ -1,9 +1,4 @@
-"""A caller who speaks before the start-node greeting must not hear it twice.
-
-With delayed_start and allow_interrupt, the caller's "Hello?" starts a live turn
-that the start prompt answers. Queueing the static greeting on top of that made
-the agent introduce itself twice back to back.
-"""
+"""Configured greetings are delivered once even with early caller speech."""
 
 from unittest.mock import AsyncMock, Mock
 
@@ -96,14 +91,16 @@ async def _open(engine, workflow):
 
 
 @pytest.mark.asyncio
-async def test_caller_turn_before_opening_skips_greeting(workflow):
+async def test_caller_turn_before_opening_preserves_greeting(workflow):
     engine, task, llm = _engine(workflow)
 
     engine.mark_caller_turn_started()
     result = await _open(engine, workflow)
 
-    assert result == "none"
-    task.queue_frame.assert_not_awaited()
+    assert result == "greeting"
+    assert await _open(engine, workflow) == "none"
+    task.queue_frame.assert_awaited_once()
+    assert task.queue_frame.await_args.args[0].text == GREETING
     llm.queue_frame.assert_not_awaited()
 
 
@@ -130,3 +127,28 @@ async def test_caller_turn_after_greeting_queued_is_ignored(workflow):
     # late turn was an ordinary interruption, not a pre-greeting hello.
     assert engine._caller_spoke_before_opening is False
     assert task.queue_frame.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_opening_blocks_transition_before_script_is_queued(workflow):
+    engine, task, _ = _engine(workflow)
+    engine._setup_llm_context = AsyncMock()
+    await engine.set_node(workflow.start_node_id)
+    engine.mark_caller_turn_started()
+    handler = await engine._create_transition_func(engine._current_node.out_edges[0])
+    callback = AsyncMock()
+    await handler(Mock(arguments={}, result_callback=callback))
+    assert callback.await_args.kwargs["properties"].run_llm is False
+    assert engine._current_node.id == workflow.start_node_id
+    assert await _open(engine, workflow) == "greeting"
+    task.queue_frame.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_no_script_does_not_duplicate_early_live_turn(workflow):
+    engine, task, llm = _engine(workflow)
+    workflow.nodes[workflow.start_node_id].greeting = None
+    engine.mark_caller_turn_started()
+    assert await _open(engine, workflow) == "none"
+    task.queue_frame.assert_not_awaited()
+    llm.queue_frame.assert_not_awaited()

@@ -185,6 +185,7 @@ async def _run_agent12_call(*, flag: bool):
         await asyncio.sleep(0.01)
         await engine.initialize()
         await engine.set_node(engine.workflow.start_node_id)
+        await engine.queue_node_opening(node_id=engine.workflow.start_node_id)
         await engine.llm.queue_frame(LLMContextFrame(engine.context))
         # Wait for the song to end, then give the pipeline time to react.
         for _ in range(200):
@@ -370,4 +371,18 @@ async def test_no_double_transition_if_workflow_moved_during_song():
     ((result, props),) = results
     assert props.run_llm is False
     assert engine.conversation_output_enabled is True
+    engine._setup_llm_context.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_playback_timeout_never_advances():
+    engine = _engine_at(PLAY_SONG_NODE, flag=True)
+    engine.wait_for_playback_complete = AsyncMock(return_value=False)
+    results, _, _ = await _call_play_song(engine)
+    ((result, props),) = results
+    assert result["action"] == "playback_timeout"
+    assert props.run_llm is False
+    assert engine._current_node.id == PLAY_SONG_NODE
+    assert engine.conversation_output_enabled
+    assert not engine._transition_busy
     engine._setup_llm_context.assert_not_awaited()

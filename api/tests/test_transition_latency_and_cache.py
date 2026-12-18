@@ -51,6 +51,7 @@ REAL_LINES = [
 def _edge(name: str, condition: str, transition_speech=None):
     edge = MagicMock()
     edge.get_function_name.return_value = name
+    edge.transition_on_playback_complete = False
     edge.condition = condition
     edge.transition_speech = transition_speech
     return edge
@@ -200,21 +201,34 @@ class TestPromptCacheKey:
 
 class TestTransitionSpeaksTheModelsLine:
     async def _run_transition(self, *, arguments, transition_speech=None):
-        engine = PipecatEngine.__new__(PipecatEngine)
+        from api.services.workflow.dto import EdgeDataDTO
+        from api.services.workflow.workflow_graph import Edge
+
+        edge = Edge(
+            "e",
+            "node-1",
+            "node-2",
+            EdgeDataDTO(
+                label="qualify", condition="ready", transition_speech=transition_speech
+            ),
+        )
+        workflow = MagicMock()
+        workflow.nodes = {}
+        engine = PipecatEngine(workflow=workflow, call_context_vars={})
         engine.task = MagicMock()
         engine.task.queue_frame = AsyncMock()
-        engine._queued_speech_mute_state = "idle"
-        engine._transition_in_progress = False
-        engine._fetch_recording_audio = None
-        engine._audio_config = None
-        engine._current_node = SimpleNamespace(is_end=False)
+        engine._current_node = SimpleNamespace(id="node-1", is_end=False)
         engine._perform_variable_extraction_if_needed = AsyncMock()
-        engine.set_node = AsyncMock()
-        engine.end_call_with_reason = AsyncMock()
-
-        func = await PipecatEngine._create_transition_func(
-            engine, "to_qualify", "node-2", transition_speech, None, None
+        engine._setup_llm_context = AsyncMock()
+        engine._current_node.name = "Source"
+        workflow.nodes["node-2"] = SimpleNamespace(
+            id="node-2",
+            name="Target",
+            is_start=False,
+            is_end=False,
+            allow_interrupt=False,
         )
+        func = await engine._create_transition_func(edge)
 
         params = SimpleNamespace(arguments=arguments, result_callback=AsyncMock())
         await func(params)

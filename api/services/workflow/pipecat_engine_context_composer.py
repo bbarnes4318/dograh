@@ -163,6 +163,8 @@ async def compose_functions_for_node(
 
     # Transition function schemas
     for outgoing_edge in node.out_edges:
+        if outgoing_edge.transition_on_playback_complete:
+            continue
         # An edge with its own configured transition speech already covers the
         # gap, so asking the model for a line too would stack two.
         wants_message = (
