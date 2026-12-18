@@ -42,8 +42,12 @@ SELECT w.mode, w.state::text,
               AND jsonb_typeof(t.session_data::jsonb->'turns') = 'array'
               AND NOT jsonb_path_exists(t.session_data::jsonb,
                     '$.turns[*] ? (@.status == "pending")')
-            THEN 'resting text session' ELSE 'blocked' END AS decision,
-       count(*)
+            THEN 'resting text session'
+            WHEN w.mode IN ('ari','telnyx') AND w.state='running'
+              AND w.created_at <= now()-interval '24 hours'
+            THEN 'requires live checks'
+            ELSE 'blocked' END AS decision,
+       count(*), array_agg(w.id)
 FROM workflow_runs w
 LEFT JOIN workflow_run_text_sessions t ON t.workflow_run_id=w.id
 WHERE w.is_completed IS NOT TRUE
@@ -53,10 +57,70 @@ WHERE w.is_completed IS NOT TRUE
            OR t.session_data->>'status'='pending_assistant_turn')))
 GROUP BY 1,2,3,4 ORDER BY 1,2,3,4
 """
+# Run inside the API container. Never send a devops secret outside loopback.
+VOICE_CHECK = """
+import http.client
+import json
+import os
+from pathlib import Path
+
+def check_workers():
+    count = int(os.getenv("FASTAPI_WORKERS", "1"))
+    base = int(os.getenv("UVICORN_BASE_PORT", "8000"))
+    if not 1 <= count <= 256 or not 1 <= base <= 65536-count:
+        raise SystemExit("Invalid API worker settings")
+    ports = set(range(base, base+count))
+    secret = os.getenv("DOGRAH_DEVOPS_SECRET")
+    if secret:
+        for port in sorted(ports):
+            conn = http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+            try:
+                conn.request("GET","/api/v1/health/active-calls",
+                             headers={"X-Dograh-Devops-Secret":secret})
+                res=conn.getresponse()
+                if res.status != 200:
+                    raise SystemExit("Could not verify API worker activity")
+                active=json.loads(res.read()).get("active_calls")
+                if type(active) is not int or active != 0:
+                    raise SystemExit("API worker busy or unknown")
+            finally:
+                conn.close()
+        print(f"Verified {count} idle API worker(s)")
+        return
+    # Without the optional devops endpoint, require idle TCP listeners on
+    # every configured worker port. Both ARI and Telnyx use WebSockets.
+    listening=set()
+    for filename in ("/proc/net/tcp","/proc/net/tcp6"):
+        path=Path(filename)
+        if filename.endswith("6") and not path.exists() and not Path("/proc/net/if_inet6").exists():
+            continue
+        for line in path.read_text().splitlines()[1:]:
+            fields=line.split()
+            port=int(fields[1].split(":")[-1],16)
+            if port in ports:
+                if fields[3]=="0A":
+                    listening.add(port)
+                elif fields[3] not in ("06","07"):
+                    raise SystemExit("API connection open or closing. Retry when idle.")
+    if listening != ports:
+        raise SystemExit("Cannot verify all API listeners")
+    print(f"Verified {count} idle API listener(s) via TCP")
+
+def check_slots(ids):
+    from api.constants import REDIS_URL
+    from redis import Redis
+    with Redis.from_url(REDIS_URL,socket_timeout=3,socket_connect_timeout=3) as client:
+        for i in range(0,len(ids),256):
+            keys=[f"workflow_slot_mapping:{run}" for run in ids[i:i+256]]
+            if client.exists(*keys) != 0:
+                raise SystemExit("A historical run still owns a call slot")
+    print(f"Verified no Redis call slots for {len(ids)} historical records")
+"""
 DB_CHECK = (
     "runs = "
     + repr(RUNS)
     + "\n"
+    + VOICE_CHECK
     + """
 import asyncio
 from alembic.config import Config
@@ -74,11 +138,15 @@ async def check():
         if (await c.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM campaigns WHERE state IN ('running','syncing'))")).scalar():
             raise SystemExit('Active or unfinished campaigns detected')
         rows=(await c.exec_driver_sql(runs)).all()
-        for mode,state,age,decision,count in rows:
+        for mode,state,age,decision,count,_ in rows:
             print(f'{decision}: mode={mode} state={state} age={age} count={count}',flush=True)
         if any(row[3]=='blocked' for row in rows):
             raise SystemExit('Unfinished runs require review. No records changed.')
     await engine.dispose()
+    ids=[run for row in rows if row[3]=='requires live checks' for run in row[5]]
+    if ids:
+        check_slots(ids)
+    check_workers()
 asyncio.run(check())
 """
 )
@@ -294,6 +362,7 @@ def main(action):
     for _ in range(3):
         time.sleep(5)
         idle()
+        check_database(live["Id"])
     require(
         info(LIVE)["Id"] == live["Id"]
         and hashes == [config_hash(False), config_hash(True)],
@@ -302,6 +371,7 @@ def main(action):
     check_image()
     check_database(live["Id"])
     idle()
+    require(info(LIVE)["Id"] == live["Id"], "API changed during drain")
     try:
         up(not patched)
     except (Exception, SystemExit):
