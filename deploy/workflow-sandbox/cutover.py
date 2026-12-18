@@ -53,7 +53,7 @@ LEFT JOIN workflow_run_text_sessions t ON t.workflow_run_id=w.id
 WHERE w.is_completed IS NOT TRUE
   AND (w.state='running'
        OR (w.state='initialized' AND (w.created_at IS NULL
-           OR w.created_at > now()-interval '10 minutes'
+           OR w.created_at > now()-interval '1 hour'
            OR t.session_data->>'status'='pending_assistant_turn')))
 GROUP BY 1,2,3,4 ORDER BY 1,2,3,4
 """
@@ -73,7 +73,7 @@ def worker_ports():
         raise SystemExit("Invalid API worker settings")
     return set(range(base, base+count))
 
-def check_workers():
+def check_workers(maintenance=False):
     ports=worker_ports()
     count=len(ports)
     secret = os.getenv("DOGRAH_DEVOPS_SECRET")
@@ -92,6 +92,22 @@ def check_workers():
             finally:
                 conn.close()
         print(f"Verified {count} idle API worker(s)")
+        return
+    if maintenance:
+        # Never substitute an operator attestation for a configured counter.
+        for port in sorted(ports):
+            conn=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+            try:
+                conn.request("GET","/api/v1/health/active-calls")
+                res=conn.getresponse()
+                if res.status!=503 or json.loads(res.read()).get("detail")!="Devops secret is not configured":
+                    raise SystemExit(f"Unknown call-counter state (HTTP {res.status}). Cutover blocked.")
+            finally:
+                conn.close()
+        states=socket_counts(ports)
+        if set(states)-{"ESTABLISHED","CLOSE_WAIT","FIN_WAIT1","FIN_WAIT2","LAST_ACK","CLOSING"}:
+            raise SystemExit("New or unknown API connection state. Retry when idle.")
+        print(f"Counter unavailable. Unclassified established sockets: {states['ESTABLISHED']}. Operator verification required.")
         return
     # Without the optional devops endpoint, require idle TCP listeners on
     # every configured worker port. Both ARI and Telnyx use WebSockets.
@@ -143,10 +159,21 @@ def wait_for_drain(ports, timeout=15):
             raise SystemExit(f"No stable idle window on API ports. Peak socket counts: {detail}")
         time.sleep(0.25)
 
-def check_slots(ids):
+def check_global_slots(client):
+    # Do not call the application's cleanup helpers. Only read slot state.
+    if next(client.scan_iter(match="workflow_slot_mapping:*",count=256),None) is not None:
+        raise SystemExit("Redis still has a workflow call reservation")
+    for key in client.scan_iter(match="concurrent_calls:*",count=256):
+        if client.zcard(key):
+            raise SystemExit("Redis still has a concurrent call reservation")
+    print("No global Redis call reservations")
+
+def check_slots(ids,maintenance=False):
     from api.constants import REDIS_URL
     from redis import Redis
     with Redis.from_url(REDIS_URL,socket_timeout=3,socket_connect_timeout=3) as client:
+        if maintenance:
+            check_global_slots(client)
         for i in range(0,len(ids),256):
             keys=[f"workflow_slot_mapping:{run}" for run in ids[i:i+256]]
             if client.exists(*keys) != 0:
@@ -160,6 +187,8 @@ DB_CHECK = (
     + VOICE_CHECK
     + """
 import asyncio
+import sys
+maintenance = sys.argv[1:] == ["maintenance"]
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -167,7 +196,7 @@ from api.constants import DATABASE_URL
 async def check():
     # Drain before querying the database so any work started while waiting
     # is included in the read-only snapshot.
-    check_workers()
+    check_workers(maintenance)
     engine=create_async_engine(DATABASE_URL)
     async with engine.connect() as c:
         await c.exec_driver_sql('SET TRANSACTION READ ONLY')
@@ -184,10 +213,10 @@ async def check():
             raise SystemExit('Unfinished runs require review. No records changed.')
     await engine.dispose()
     ids=[run for row in rows if row[3]=='requires live checks' for run in row[5]]
-    if ids:
-        check_slots(ids)
-    if os.getenv("DOGRAH_DEVOPS_SECRET"):
-        check_workers()
+    if ids or maintenance:
+        check_slots(ids,maintenance)
+    if maintenance or os.getenv("DOGRAH_DEVOPS_SECRET"):
+        check_workers(maintenance)
     else:
         if socket_counts(worker_ports()):
             raise SystemExit("API activity resumed during the database check. Retry when idle.")
@@ -196,7 +225,7 @@ asyncio.run(check())
 )
 
 
-def check_database(cid):
+def check_database(cid, maintenance=False):
     try:
         report = docker(
             "exec",
@@ -204,6 +233,7 @@ def check_database(cid):
             "/opt/venv/bin/python",
             "-c",
             DB_CHECK,
+            "maintenance" if maintenance else "strict",
             timeout=30,
             stderr=subprocess.STDOUT,
         )
@@ -358,7 +388,26 @@ def up(patched):
     validate(info(LIVE), patched)
 
 
-def main(action):
+def confirm_window(action):
+    if action == "check":
+        print(
+            "Read-only maintenance preflight. Established sockets cannot be classified by TCP state alone."
+        )
+        return
+    require(sys.stdin.isatty(), "Maintenance requires interactive confirmation")
+    print(
+        "API recreation disconnects existing sessions. Confirm all new calls and campaigns are held,"
+    )
+    print(
+        "and you verified zero in-flight calls in Telnyx, all other providers, and browser voice sessions."
+    )
+    require(
+        input("Type DRAINED to proceed or press Enter to stop: ").strip() == "DRAINED",
+        "No changes made",
+    )
+
+
+def main(action, maintenance=False):
     require(
         action in ("check", "activate", "rollback") and os.geteuid() == 0,
         "Use check, activate or rollback as root",
@@ -398,22 +447,29 @@ def main(action):
     require(
         not re.search(r"(?m)^[ACD] /app/.*[.](py|sh)$", diff), "Unexpected live changes"
     )
+    if maintenance:
+        confirm_window(action)
     idle()
-    check_database(live["Id"])
-    print("PASS preflight. API unchanged.", flush=True)
+    check_database(live["Id"], maintenance)
+    print(
+        "PASS maintenance checks. Provider drain must be verified separately."
+        if maintenance
+        else "PASS preflight. API unchanged.",
+        flush=True,
+    )
     if action == "check":
         return
     for _ in range(3):
         time.sleep(5)
         idle()
-        check_database(live["Id"])
+        check_database(live["Id"], maintenance)
     require(
         info(LIVE)["Id"] == live["Id"]
         and hashes == [config_hash(False), config_hash(True)],
         "Deployment changed",
     )
     check_image()
-    check_database(live["Id"])
+    check_database(live["Id"], maintenance)
     idle()
     require(info(LIVE)["Id"] == live["Id"], "API changed during drain")
     try:
@@ -452,4 +508,5 @@ def main(action):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) == 2 else "")
+    require(sys.argv[2:] in ([], ["--maintenance"]), "Unknown cutover arguments")
+    main(sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:] == ["--maintenance"])
