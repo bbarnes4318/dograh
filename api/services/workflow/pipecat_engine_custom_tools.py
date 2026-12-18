@@ -613,6 +613,17 @@ class CustomToolManager:
             config = (tool.definition or {}).get("config", {}) or {}
             terminal = bool(config.get("terminal_chain", False))
             advance_edge = self._engine.playback_transition_edge()
+            if advance_edge is not None:
+                source = self._engine._current_node
+                epoch = self._engine._node_epoch
+                turn = self._engine._turn_key()
+                if not self._engine._can_transition(source, epoch, turn):
+                    await function_call_params.result_callback(
+                        {"status": "rejected"},
+                        properties=FunctionCallResultProperties(run_llm=False),
+                    )
+                    return
+                self._engine._transition_busy = True
             try:
                 audio_url = config.get("audio_url", "")
                 validate_user_configured_service_url(audio_url, field_name="audio_url")
@@ -629,7 +640,13 @@ class CustomToolManager:
 
                 if advance_edge is not None:
                     await self._play_then_take_edge(
-                        audio, sample_rate, advance_edge, function_call_params
+                        audio,
+                        sample_rate,
+                        advance_edge,
+                        function_call_params,
+                        source,
+                        epoch,
+                        turn,
                     )
                     return
 
@@ -662,6 +679,10 @@ class CustomToolManager:
                     {"status": "error", "error": str(e)}
                 )
 
+            finally:
+                if advance_edge is not None:
+                    self._engine._transition_busy = False
+
         return play_audio_handler
 
     async def _play_then_take_edge(
@@ -670,9 +691,17 @@ class CustomToolManager:
         sample_rate: int,
         edge: Any,
         function_call_params: FunctionCallParams,
+        source,
+        epoch,
+        turn,
     ) -> None:
         """Play the audio to the end, then take ``edge`` with an assistant turn."""
-        source_node_id = self._engine._current_node.id
+        if not self._engine._still_current(source, epoch, turn):
+            await function_call_params.result_callback(
+                {"status": "rejected"},
+                properties=FunctionCallResultProperties(run_llm=False),
+            )
+            return
         # Nothing the model generates may be spoken over the song.
         self._engine.suppress_conversation_output(REASON_MEDIA_PLAYBACK)
         try:
@@ -684,22 +713,24 @@ class CustomToolManager:
                 queue_frame=self._engine._transport_output.queue_frame,
             )
             duration = len(audio) / 2 / sample_rate
-            await self._engine.wait_for_playback_complete(duration + 5.0)
-        except Exception:
+            completed = await self._engine.wait_for_playback_complete(duration + 5.0)
+        except BaseException:
             self._engine.resume_conversation_output()
             raise
 
-        current = self._engine._current_node
-        if current is None or current.id != source_node_id:
-            # Something else already moved the workflow on; don't move it twice.
+        if not completed or not self._engine._still_current(source, epoch, turn):
             self._engine.resume_conversation_output()
+            if not completed:
+                self._engine._queued_speech_mute_state = "idle"
             await function_call_params.result_callback(
-                {"status": "success", "action": "playback_complete"},
+                {
+                    "status": "rejected",
+                    "action": "playback_timeout" if not completed else "superseded",
+                },
                 properties=FunctionCallResultProperties(run_llm=False),
             )
             return
 
-        # set_node() resumes conversational output on the node change.
         await self._engine.transition_after_playback(edge, function_call_params)
 
     def _create_send_sms_handler(self, tool: Any, function_name: str):
