@@ -59,17 +59,23 @@ GROUP BY 1,2,3,4 ORDER BY 1,2,3,4
 """
 # Run inside the API container. Never send a devops secret outside loopback.
 VOICE_CHECK = """
+from collections import Counter
+import time
 import http.client
 import json
 import os
 from pathlib import Path
 
-def check_workers():
+def worker_ports():
     count = int(os.getenv("FASTAPI_WORKERS", "1"))
     base = int(os.getenv("UVICORN_BASE_PORT", "8000"))
     if not 1 <= count <= 256 or not 1 <= base <= 65536-count:
         raise SystemExit("Invalid API worker settings")
-    ports = set(range(base, base+count))
+    return set(range(base, base+count))
+
+def check_workers():
+    ports=worker_ports()
+    count=len(ports)
     secret = os.getenv("DOGRAH_DEVOPS_SECRET")
     if secret:
         for port in sorted(ports):
@@ -89,7 +95,12 @@ def check_workers():
         return
     # Without the optional devops endpoint, require idle TCP listeners on
     # every configured worker port. Both ARI and Telnyx use WebSockets.
+    wait_for_drain(ports)
+    print(f"Verified {count} idle API listener(s) via TCP")
+
+def socket_counts(ports):
     listening=set()
+    busy=Counter()
     for filename in ("/proc/net/tcp","/proc/net/tcp6"):
         path=Path(filename)
         if filename.endswith("6") and not path.exists() and not Path("/proc/net/if_inet6").exists():
@@ -97,14 +108,40 @@ def check_workers():
         for line in path.read_text().splitlines()[1:]:
             fields=line.split()
             port=int(fields[1].split(":")[-1],16)
-            if port in ports:
-                if fields[3]=="0A":
-                    listening.add(port)
-                elif fields[3] not in ("06","07"):
-                    raise SystemExit("API connection open or closing. Retry when idle.")
+            if port not in ports:
+                continue
+            state,inode=fields[3],fields[9]
+            if state=="0A":
+                listening.add(port)
+            elif state in ("06","07"):
+                continue
+            elif inode=="0" and state in ("04","05","09","0B"):
+                # The application has released the socket. Only the kernel
+                # is finishing the FIN handshake. CLOSE_WAIT still blocks.
+                continue
+            else:
+                names={"01":"ESTABLISHED","02":"SYN_SENT","03":"SYN_RECV",
+                       "04":"FIN_WAIT1","05":"FIN_WAIT2","08":"CLOSE_WAIT",
+                       "09":"LAST_ACK","0B":"CLOSING","0C":"NEW_SYN_RECV"}
+                busy[names.get(state,"UNKNOWN")]+=1
     if listening != ports:
         raise SystemExit("Cannot verify all API listeners")
-    print(f"Verified {count} idle API listener(s) via TCP")
+    return busy
+
+def wait_for_drain(ports, timeout=15):
+    deadline=time.monotonic()+timeout
+    quiet=0
+    peak=Counter()
+    while True:
+        busy=socket_counts(ports)
+        peak |= busy
+        quiet=0 if busy else quiet+1
+        if quiet >= 3:
+            return
+        if time.monotonic() >= deadline:
+            detail=", ".join(f"{k}={v}" for k,v in sorted(peak.items()))
+            raise SystemExit(f"No stable idle window on API ports. Peak socket counts: {detail}")
+        time.sleep(0.25)
 
 def check_slots(ids):
     from api.constants import REDIS_URL
@@ -128,6 +165,9 @@ from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import create_async_engine
 from api.constants import DATABASE_URL
 async def check():
+    # Drain before querying the database so any work started while waiting
+    # is included in the read-only snapshot.
+    check_workers()
     engine=create_async_engine(DATABASE_URL)
     async with engine.connect() as c:
         await c.exec_driver_sql('SET TRANSACTION READ ONLY')
@@ -146,7 +186,11 @@ async def check():
     ids=[run for row in rows if row[3]=='requires live checks' for run in row[5]]
     if ids:
         check_slots(ids)
-    check_workers()
+    if os.getenv("DOGRAH_DEVOPS_SECRET"):
+        check_workers()
+    else:
+        if socket_counts(worker_ports()):
+            raise SystemExit("API activity resumed during the database check. Retry when idle.")
 asyncio.run(check())
 """
 )
@@ -165,7 +209,7 @@ def check_database(cid):
         )
     except subprocess.CalledProcessError as exc:
         print(exc.output.decode(errors="replace").strip(), file=sys.stderr)
-        raise SystemExit("Database check blocked the cutover.") from None
+        raise SystemExit("Preflight blocked the cutover. API unchanged.") from None
     except subprocess.TimeoutExpired:
         raise SystemExit("Database check timed out. Cutover blocked.") from None
     if report:
