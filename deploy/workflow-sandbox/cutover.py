@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -27,7 +28,36 @@ FILES = [
     "/root/ssi-calls-ulullwbu/api-candidate.json",
 ]
 # Check database state without invoking migrations or returning customer records.
-DB_CHECK = """
+# A text session can stay RUNNING between turns. Only exclude a known
+# resting session with a well-formed turn list and no pending work.
+RUNS = """
+SELECT w.mode, w.state::text,
+       CASE WHEN w.created_at IS NULL THEN 'unknown'
+            WHEN w.created_at > now()-interval '10 minutes' THEN '<10m'
+            WHEN w.created_at > now()-interval '1 hour' THEN '10m-1h'
+            WHEN w.created_at > now()-interval '24 hours' THEN '1h-24h'
+            ELSE '24h+' END AS age,
+       CASE WHEN w.mode = 'textchat'
+              AND t.session_data->>'status' IN ('idle','rewound','error')
+              AND jsonb_typeof(t.session_data::jsonb->'turns') = 'array'
+              AND NOT jsonb_path_exists(t.session_data::jsonb,
+                    '$.turns[*] ? (@.status == "pending")')
+            THEN 'resting text session' ELSE 'blocked' END AS decision,
+       count(*)
+FROM workflow_runs w
+LEFT JOIN workflow_run_text_sessions t ON t.workflow_run_id=w.id
+WHERE w.is_completed IS NOT TRUE
+  AND (w.state='running'
+       OR (w.state='initialized' AND (w.created_at IS NULL
+           OR w.created_at > now()-interval '10 minutes'
+           OR t.session_data->>'status'='pending_assistant_turn')))
+GROUP BY 1,2,3,4 ORDER BY 1,2,3,4
+"""
+DB_CHECK = (
+    "runs = "
+    + repr(RUNS)
+    + "\n"
+    + """
 import asyncio
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -41,13 +71,37 @@ async def check():
         heads=ScriptDirectory.from_config(Config('/app/api/alembic.ini')).get_heads()
         db_heads=(await c.exec_driver_sql('SELECT version_num FROM alembic_version')).scalars().all()
         if sorted(heads)!=sorted(db_heads): raise SystemExit('Pending or divergent migrations')
-        for table,where in [('campaigns',"state IN ('running','syncing')"),
-                            ('workflow_runs',"is_completed IS NOT TRUE AND (state='running' OR (state='initialized' AND created_at > now()-interval '10 minutes'))")]:
-            if (await c.exec_driver_sql('SELECT EXISTS (SELECT 1 FROM '+table+' WHERE '+where+')')).scalar():
-                raise SystemExit('Active or unfinished '+table+' detected')
+        if (await c.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM campaigns WHERE state IN ('running','syncing'))")).scalar():
+            raise SystemExit('Active or unfinished campaigns detected')
+        rows=(await c.exec_driver_sql(runs)).all()
+        for mode,state,age,decision,count in rows:
+            print(f'{decision}: mode={mode} state={state} age={age} count={count}',flush=True)
+        if any(row[3]=='blocked' for row in rows):
+            raise SystemExit('Unfinished runs require review. No records changed.')
     await engine.dispose()
 asyncio.run(check())
 """
+)
+
+
+def check_database(cid):
+    try:
+        report = docker(
+            "exec",
+            cid,
+            "/opt/venv/bin/python",
+            "-c",
+            DB_CHECK,
+            timeout=30,
+            stderr=subprocess.STDOUT,
+        )
+    except subprocess.CalledProcessError as exc:
+        print(exc.output.decode(errors="replace").strip(), file=sys.stderr)
+        raise SystemExit("Database check blocked the cutover.") from None
+    except subprocess.TimeoutExpired:
+        raise SystemExit("Database check timed out. Cutover blocked.") from None
+    if report:
+        print(report, flush=True)
 
 
 def info(name):
@@ -233,7 +287,7 @@ def main(action):
         not re.search(r"(?m)^[ACD] /app/.*[.](py|sh)$", diff), "Unexpected live changes"
     )
     idle()
-    docker("exec", live["Id"], "/opt/venv/bin/python", "-c", DB_CHECK, timeout=30)
+    check_database(live["Id"])
     print("PASS preflight. API unchanged.", flush=True)
     if action == "check":
         return
@@ -246,7 +300,7 @@ def main(action):
         "Deployment changed",
     )
     check_image()
-    docker("exec", live["Id"], "/opt/venv/bin/python", "-c", DB_CHECK, timeout=30)
+    check_database(live["Id"])
     idle()
     try:
         up(not patched)
