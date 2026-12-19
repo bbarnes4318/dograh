@@ -138,8 +138,12 @@ def build_frontend_instructions(voice_instructions: str | None) -> str:
         "backend can act on them. Never answer a caller turn yourself; the only "
         "thing you may say without delegating is a brief filler while you "
         "wait for the backend.",
-        "Speak what the backend provides faithfully and naturally, and do not "
-        "claim an action happened until the backend confirms it.",
+        "Speak what the backend provides faithfully, using short phrases and a "
+        "steady pace. If the caller interrupts, yield and wait for their words. "
+        "Give a caller time to finish a correction, a name, or a spelled-out "
+        "detail. When their words are unclear, relay the uncertainty to the "
+        "backend rather than guessing. Use at most one brief filler while "
+        "waiting, and do not claim an action happened until the backend confirms it.",
         "Texts always go to the phone you are talking to; the backend already "
         "has that number. Never ask the caller for a phone number, and never "
         "say you don't have one.",
