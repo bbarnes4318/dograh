@@ -389,3 +389,27 @@
   --sidebar-primary-foreground: oklch(0.2 0.05 260);
   --sidebar-ring: oklch(0.8 0.16 158);
 }
+
+/* RPS Music console's existing royal blue / deep navy / paper identity. */
+:root[data-brand='music'] {
+  --primary: #145cff;
+  --primary-foreground: #ffffff;
+  --ring: #145cff;
+  --cta: #145cff;
+  --cta-foreground: #ffffff;
+  --sidebar-primary: #145cff;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-ring: #145cff;
+  --brand-imprint: none;
+}
+:root.dark[data-brand='music'] {
+  --primary: #77a4ff;
+  --primary-foreground: #061a2f;
+  --ring: #77a4ff;
+  --cta: #77a4ff;
+  --cta-foreground: #061a2f;
+  --sidebar: #061a2f;
+  --sidebar-primary: #77a4ff;
+  --sidebar-primary-foreground: #061a2f;
+  --sidebar-ring: #77a4ff;
+}

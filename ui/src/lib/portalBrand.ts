@@ -25,6 +25,13 @@ export interface PortalBrand {
 }
 
 export const PORTAL_BRANDS: Record<string, PortalBrand> = {
+  music: {
+    name: "RPS Music AI Voice",
+    logo: "/brands/music/rps-logo.png",
+    logoInverse: "/brands/music/rps-logo.png",
+    mark: "/brands/music/rps-logo.png",
+    favicon: "/brands/music/rps-logo.png",
+  },
   "home-payouts": {
     name: "Home Payouts",
     logo: "/brands/home-payouts/wordmark.png",
@@ -52,7 +59,7 @@ export const PORTAL_BRAND_BOOT_SCRIPT = `
 (function() {
   try {
     var known = ${JSON.stringify(Object.keys(PORTAL_BRANDS))};
-    var param = new URLSearchParams(window.location.search).get('brand');
+    var param = window.location.hostname === 'music-aivoice.netenroll.com' ? 'music' : new URLSearchParams(window.location.search).get('brand');
     if (param !== null) {
       if (known.indexOf(param) >= 0) localStorage.setItem('${PORTAL_BRAND_STORAGE_KEY}', param);
       else localStorage.removeItem('${PORTAL_BRAND_STORAGE_KEY}');
