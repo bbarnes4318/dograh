@@ -51,7 +51,7 @@ START_PROMPT = "Start Call System Prompt"
 END_PROMPT = "End Call System Prompt"
 TEXT_GREETING = "Hello, welcome to our service!"
 TEXT_TRANSITION = "Thank you for calling, goodbye!"
-AUDIO_GREETING_ID = "rec-greeting-001"
+AUDIO_GREETING_ID = "100"
 AUDIO_TRANSITION_ID = "101"
 FAKE_PCM_AUDIO = b"\x00\x01" * 1000  # Fake 16-bit mono PCM data
 
@@ -181,7 +181,7 @@ async def run_pipeline_and_capture_frames(
     )
 
     llm = MockLLMService(mock_steps=mock_steps, chunk_delay=0.001)
-    tts = MockTTSService(mock_audio_duration_ms=40, frame_delay=0)
+    tts = MockTTSService(mock_audio_duration_ms=100, frame_delay=0)
     mock_transport = MockTransport(
         params=TransportParams(
             audio_in_enabled=True,
@@ -250,6 +250,15 @@ async def run_pipeline_and_capture_frames(
             await asyncio.sleep(0.01)
             await engine.initialize()
             await engine.set_node(engine.workflow.start_node_id)
+            # As on a live call: the greeting plays, then the caller speaks. Until
+            # then the engine refuses to leave the start node.
+            await engine.queue_node_opening(
+                node_id=engine.workflow.start_node_id,
+                previous_node_id=None,
+                generate_if_no_greeting=True,
+            )
+            queued_frames.clear()  # only what follows the greeting is under test
+            engine.mark_caller_turn_started()
             await engine.llm.queue_frame(LLMContextFrame(engine.context))
 
         await asyncio.gather(run(), initialize())
@@ -501,8 +510,8 @@ class TestTransitionSpeech:
             num_text_steps=2,
         )
 
-        # Pipeline completes: 1st gen on StartNode, 2nd gen on EndNode
-        assert llm.get_current_step() == 2
+        # The fixed goodbye is the last thing said: the model adds nothing after it.
+        assert llm.get_current_step() == 1
 
         # Verify TTSSpeakFrame was queued with the transition speech text
         tts_speak_frames = [f for f in queued_frames if isinstance(f, TTSSpeakFrame)]
@@ -538,11 +547,14 @@ class TestTransitionSpeech:
             num_text_steps=2,
         )
 
-        # Pipeline completes
-        assert llm.get_current_step() == 2
+        # The recorded goodbye is the last thing said: the model adds nothing after it.
+        assert llm.get_current_step() == 1
 
-        # Verify fetch was called with the correct recording ID
-        mock_fetch.assert_called_once_with(recording_pk=int(AUDIO_TRANSITION_ID))
+        # The greeting's recording, then the transition's, each fetched once
+        assert [c.kwargs["recording_pk"] for c in mock_fetch.await_args_list] == [
+            int(AUDIO_GREETING_ID),
+            int(AUDIO_TRANSITION_ID),
+        ]
 
         # Verify the three-frame audio sequence was queued
         started = [f for f in queued_frames if isinstance(f, TTSStartedFrame)]

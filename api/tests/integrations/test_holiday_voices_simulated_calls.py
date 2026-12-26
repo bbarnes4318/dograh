@@ -168,7 +168,8 @@ async def simulate(agent: str, script: list[list[dict[str, Any]]]):
         MockLLMService.create_text_chunks("Thanks, happy holidays!") for _ in range(4)
     ]
     llm = ContextCapturingMockLLM(mock_steps=steps, chunk_delay=0.001)
-    tts = MockTTSService(mock_audio_duration_ms=20, frame_delay=0)
+    # Longer than one output chunk, or the line never reports the greeting ended.
+    tts = MockTTSService(mock_audio_duration_ms=100, frame_delay=0)
     transport = MockTransport(
         params=TransportParams(
             audio_in_enabled=True,
@@ -246,6 +247,15 @@ async def simulate(agent: str, script: list[list[dict[str, Any]]]):
             await asyncio.sleep(0.01)
             await engine.initialize()
             await engine.set_node(engine.workflow.start_node_id)
+            # As on a live call (event_handlers.py): the greeting plays, then the
+            # caller speaks. Until then the engine refuses to leave the start node.
+            opening = await engine.queue_node_opening(
+                node_id=engine.workflow.start_node_id,
+                previous_node_id=None,
+                generate_if_no_greeting=True,
+            )
+            assert opening == "greeting"
+            engine.mark_caller_turn_started()
             await engine.llm.queue_frame(LLMContextFrame(engine.context))
 
         await asyncio.wait_for(asyncio.gather(run(), start()), timeout=30)
