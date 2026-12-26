@@ -653,5 +653,7 @@ async def test_transient_idle_restart_restores_session_once():
         assert starts[1]["session"]["delegation"] == starts[0]["session"]["delegation"]
         assert not any(isinstance(f, ErrorFrame) for f in h.up.frames)
         await h.server._ws.close(code=1012)
-        await settle(lambda: any(isinstance(f, ErrorFrame) and f.fatal for f in h.up.frames))
+        await settle(
+            lambda: any(isinstance(f, ErrorFrame) and f.fatal for f in h.up.frames)
+        )
         assert h.server.connections == 2

@@ -790,7 +790,10 @@ class PipecatEngine:
                 )
 
         # Register custom tool handlers for this node
-        if self._custom_tool_manager and (node.tool_uuids or (self._custom_tool_manager.quantum_internal is True and not node.is_end)):
+        if self._custom_tool_manager and (
+            node.tool_uuids
+            or (self._custom_tool_manager.quantum_internal is True and not node.is_end)
+        ):
             await self._custom_tool_manager.register_handlers(
                 node.tool_uuids,
                 mcp_tool_filters=getattr(node, "mcp_tool_filters", None),
@@ -843,9 +846,7 @@ class PipecatEngine:
         self._node_epoch += 1
         self._current_node = node
         self._pending_start_script = bool(
-            previous_node_id is None
-            and node.is_start
-            and self.get_start_greeting()
+            previous_node_id is None and node.is_start and self.get_start_greeting()
         )
 
         # Moving to another node is an explicit workflow decision: any terminal

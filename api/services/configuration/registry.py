@@ -591,12 +591,16 @@ class OpenRouterLLMConfiguration(BaseLLMConfiguration):
         json_schema_extra={"advanced": True},
     )
     request_timeout_seconds: float = Field(
-        default=0, ge=0, le=120,
+        default=0,
+        ge=0,
+        le=120,
         description="SDK timeout; zero uses 12 seconds for DeepSeek or existing SDK default.",
         json_schema_extra={"advanced": True},
     )
     max_output_tokens: float = Field(
-        default=0, ge=0, le=32768,
+        default=0,
+        ge=0,
+        le=32768,
         description="Optional output token limit; zero keeps existing default.",
         json_schema_extra={"advanced": True},
     )
