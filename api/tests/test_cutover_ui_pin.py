@@ -1,11 +1,14 @@
 """Regression tests for production UI pinning; no Docker daemon required."""
+
 import sys
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy/hopwhistle/cutover"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "deploy/hopwhistle/cutover")
+)
 from pin_ui_image import pin, replace_ui_image
 
 OLD = "dograh-ui:voicestudio"
@@ -22,9 +25,12 @@ OVERRIDE = """services:
     image: postgres:17
 """
 
+
 class PinUiTests(unittest.TestCase):
     def test_only_ui_image_changes(self):
-        self.assertEqual(replace_ui_image(OVERRIDE, OLD, NEW), OVERRIDE.replace(OLD, NEW))
+        self.assertEqual(
+            replace_ui_image(OVERRIDE, OLD, NEW), OVERRIDE.replace(OLD, NEW)
+        )
 
     def test_wrong_old_image_rejected(self):
         with self.assertRaises(ValueError):
@@ -54,6 +60,7 @@ class PinUiTests(unittest.TestCase):
             with patch("pin_ui_image.config", side_effect=[before, after]):
                 pin(Path(directory), OLD, NEW)
             self.assertEqual(path.read_text(), OVERRIDE.replace(OLD, NEW))
+
 
 if __name__ == "__main__":
     unittest.main()

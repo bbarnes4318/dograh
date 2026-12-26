@@ -36,6 +36,13 @@ Exit 0 is a pass; **3 (INCOMPLETE) is not a pass** -- say which checks could
 not run. It needs Python 3.13 (3.12 for Hopvoice), Node 22 and Docker; see
 `scripts/ci/README.md`. Do not add GitHub Actions workflows.
 
+## Releasing to a server
+
+Read `deploy/README.md` first. A release is **not finished** until
+`bash deploy/restart-safe.sh` on the server says `SAFE`: every compose file must
+be in `COMPOSE_FILE` in `/opt/dograh/.env`, never only passed with `-f`.
+Otherwise the next restart brings back an old version.
+
 ## Local Development
 
 Contributor setup and service startup are documented in `docs/contribution/setup.mdx`.

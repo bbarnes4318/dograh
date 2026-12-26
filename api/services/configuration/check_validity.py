@@ -411,7 +411,9 @@ class UserConfigurationValidator:
     def _check_openrouter_api_key(
         self, model: str, api_key: str, service_config: Optional[ServiceConfig] = None
     ) -> bool:
-        base_url = getattr(service_config, "base_url", None) or "https://openrouter.ai/api/v1"
+        base_url = (
+            getattr(service_config, "base_url", None) or "https://openrouter.ai/api/v1"
+        )
         # Never forward credentials to arbitrary proxies during validation.
         if base_url.rstrip("/") != "https://openrouter.ai/api/v1":
             return True
@@ -423,7 +425,9 @@ class UserConfigurationValidator:
                 follow_redirects=False,
             )
         except httpx.RequestError:
-            raise ValueError("Could not reach OpenRouter to validate the API key.") from None
+            raise ValueError(
+                "Could not reach OpenRouter to validate the API key."
+            ) from None
         if response.status_code in (401, 403):
             return False
         if response.status_code != 200:

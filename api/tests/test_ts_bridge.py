@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import shutil
 from types import NoneType
-from typing import Any, get_args
+from typing import Any, Literal, get_args, get_origin
 
 import pytest
 
@@ -174,6 +174,8 @@ def _sample_edge_value(field_name: str, annotation: Any) -> Any:
         return True
     if inner in (int, float):
         return 1
+    if get_origin(inner) is Literal:
+        return get_args(inner)[-1]  # not the default, so a dropped field shows
     raise AssertionError(
         f"Unhandled edge field annotation in TS bridge test: {field_name} -> {annotation!r}"
     )

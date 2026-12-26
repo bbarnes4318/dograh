@@ -1,4 +1,5 @@
 """Receipt-only announcements on the existing private Quantum voice pipeline."""
+
 from __future__ import annotations
 
 import asyncio
@@ -10,16 +11,32 @@ from pipecat.frames.frames import TTSSpeakFrame
 def outcome_text(outcome: dict) -> str | None:
     state = outcome.get("state")
     done, total = outcome.get("completed"), outcome.get("total")
-    if type(done) is not int or type(total) is not int or not 0 <= done <= total <= 8 or not total:
+    if (
+        type(done) is not int
+        or type(total) is not int
+        or not 0 <= done <= total <= 8
+        or not total
+    ):
         return None
     steps = outcome.get("steps")
     if not isinstance(steps, list) or len(steps) != total:
         return None
-    completed = [s for s in steps if isinstance(s, dict) and s.get("status") == "completed"]
+    completed = [
+        s for s in steps if isinstance(s, dict) and s.get("status") == "completed"
+    ]
     if len(completed) != done:
         return None
     if state == "completed" and done == total:
-        kinds = {"appointment": "appointment booking", "appointment_reschedule": "appointment rescheduling", "callback": "callback task", "followup": "follow-up task", "prepare": "application draft, not a submission", "deferred": "issuance-dependent follow-up intent", "dial": "call reservation, not confirmed contact", "communication": "communication submission record, not confirmed delivery"}
+        kinds = {
+            "appointment": "appointment booking",
+            "appointment_reschedule": "appointment rescheduling",
+            "callback": "callback task",
+            "followup": "follow-up task",
+            "prepare": "application draft, not a submission",
+            "deferred": "issuance-dependent follow-up intent",
+            "dial": "call reservation, not confirmed contact",
+            "communication": "communication submission record, not confirmed delivery",
+        }
         labels = [kinds.get(s.get("capability")) for s in completed]
         if any(label is None for label in labels):
             return "The reviewed workflow has been recorded."
@@ -27,7 +44,11 @@ def outcome_text(outcome: dict) -> str | None:
             if completed[0].get("capability") == "appointment":
                 return "Your appointment booking has been recorded."
             return f"Recorded: {labels[0]}."
-        return f"All {total} reviewed operations have been recorded, including " + " and ".join(dict.fromkeys(labels)) + "."
+        return (
+            f"All {total} reviewed operations have been recorded, including "
+            + " and ".join(dict.fromkeys(labels))
+            + "."
+        )
     if state == "cancelled":
         return f"The remaining workflow was cancelled. {done} of {total} operations were recorded."
     if state == "expired":
@@ -81,10 +102,19 @@ class QuantumResultAnnouncer:
                 return
             # Wait for the next server snapshot instead of queuing over a user turn,
             # another bot response or a terminated/initializing call.
-            if not self.seen_turn or self.active_turn is not None or self.engine._bot_is_speaking or self.engine._call_disposed or not self.engine.output_gate.enabled or self.engine.task is None:
+            if (
+                not self.seen_turn
+                or self.active_turn is not None
+                or self.engine._bot_is_speaking
+                or self.engine._call_disposed
+                or not self.engine.output_gate.enabled
+                or self.engine.task is None
+            ):
                 return
             self.last = key
-            await self.engine.task.queue_frame(TTSSpeakFrame(text, append_to_context=True))
+            await self.engine.task.queue_frame(
+                TTSSpeakFrame(text, append_to_context=True)
+            )
 
 
 # The signaling manager starts the pipeline in its own worker. This is only a
